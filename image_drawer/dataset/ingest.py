@@ -14,6 +14,7 @@ from image_drawer.core import SerializableModel
 from image_drawer.dataset.egress import prepare_egress
 from image_drawer.dataset.extraction import extract_with_cache
 from image_drawer.dataset.manifest import DatasetManifest
+from image_drawer.dataset.source_prompt import SourcePrompt, read_source_prompt
 from image_drawer.dataset.models import (
     ExtractorInfo,
     QualityIssue,
@@ -87,8 +88,11 @@ class IngestReport(SerializableModel):
 # }
 def build_prompt(caption: str, tags: list[dict[str, Any]]) -> str:
     usable = [tag for tag in tags if tag.get("in_prompt", True) is not False]
+    # 説明文に既に含まれる語(色名・向き・明暗など)は、重複するので足さない
     labels = [
-        tag["label"] for tag in sorted(usable, key=lambda tag: (-tag["confidence"], tag["label"]))
+        tag["label"]
+        for tag in sorted(usable, key=lambda tag: (-tag["confidence"], tag["label"]))
+        if tag["label"] not in caption
     ][:5]
     if caption and labels:
         return f"{caption}（{'、'.join(labels)}）"
@@ -235,13 +239,17 @@ def _load_stored(path: Path) -> Any:
 #     source_dir: 元画像のディレクトリ
 #     dataset_dir: Datasetの保存先
 #     report: 結果を書き込む報告
+#     sources: 渡すと、元画像の作者prompt(SHA-256から)を書き込む
 #   ]
 #   戻り値: [
 #     hashes: 今回読めた画像のSHA-256から近重複判定用の署名への対応
 #   ]
 # }
 def _scan_sources(
-    source_dir: Path, dataset_dir: Path, report: IngestReport
+    source_dir: Path,
+    dataset_dir: Path,
+    report: IngestReport,
+    sources: dict[str, SourcePrompt] | None = None,
 ) -> dict[str, ImageSignature]:
     hashes: dict[str, ImageSignature] = {}
     for path in _files(source_dir):
@@ -251,6 +259,9 @@ def _scan_sources(
                 report.duplicates += 1
                 continue
             image = load_normalized(path)
+            found = read_source_prompt(path) if sources is not None else None
+            if found is not None and sources is not None:
+                sources[sha256] = found
             try:
                 hashes[sha256] = image_signature(image)
                 _save_png(image, dataset_dir / "images" / sha256[:2] / f"{sha256}.png")
@@ -271,6 +282,7 @@ def _scan_sources(
 #     previous: 既存のmanifestの同じ画像。無ければNone
 #     context: 登録全体の設定(registry、抽出器、seed)
 #     report: 結果を書き込む報告
+#     source: 元画像の作者prompt。無ければ前回の登録分を引き継ぐ
 #   ]
 #   戻り値: [
 #     entry: TrainingImage
@@ -282,6 +294,7 @@ def _build_entry(
     previous: TrainingImage | None,
     context: "_Context",
     report: IngestReport,
+    source: SourcePrompt | None = None,
 ) -> TrainingImage:
     key = compute_cache_key(
         sha256, context.tagger.info, context.captioner.info, context.builder_version
@@ -305,6 +318,11 @@ def _build_entry(
         prompt = build_prompt_v2(caption, tags, extraction.variants)
     else:
         prompt = build_prompt(caption, tags)
+    if source is None and previous is not None and previous.source_prompt:
+        source = SourcePrompt(previous.source_prompt, previous.source_origin)
+    if source is not None:
+        # 作者の文を先頭に置き、画像から数えた色・明暗・構図の文を後ろに足す
+        prompt = f"{source.text}。{prompt}" if prompt else source.text
     if not prompt:
         issues.append(QualityIssue("empty_prompt", "training prompt is empty"))
     if previous is None:
@@ -331,6 +349,8 @@ def _build_entry(
         quality_issues=issues,
         caption_variants=extraction.variants,
         extraction_trace=extraction.trace,
+        source_prompt=source.text if source else "",
+        source_origin=source.origin if source else "",
     )
 
 
@@ -394,7 +414,8 @@ def register_images(
     if (dataset_dir / "manifest.json").is_file():
         previous = {i.image_sha256: i for i in DatasetManifest.load(dataset_dir).images}
 
-    hashes = _scan_sources(source_dir, dataset_dir, report)
+    sources: dict[str, SourcePrompt] = {}
+    hashes = _scan_sources(source_dir, dataset_dir, report, sources)
     for sha256 in previous.keys() - hashes.keys():
         image = _load_stored(dataset_dir / previous[sha256].image_path)
         try:
@@ -403,7 +424,9 @@ def register_images(
             image.close()
     groups = group_near_duplicates(hashes)
     images = [
-        _build_entry(sha256, groups[sha256], previous.get(sha256), context, report)
+        _build_entry(
+            sha256, groups[sha256], previous.get(sha256), context, report, sources.get(sha256)
+        )
         for sha256 in sorted(hashes)
     ]
     DatasetManifest(

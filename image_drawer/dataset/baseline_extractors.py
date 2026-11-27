@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from image_drawer.dataset.image_stats import describe_image
 from image_drawer.dataset.models import DISABLED_TAGGER_ID, ExtractorInfo
 
 # 色名と代表RGB。距離が最小の名前を、その画素の色名とする。
@@ -91,9 +92,9 @@ def color_shares(image: Any) -> list[tuple[str, float]]:
 class ColorLayoutTagExtractor:
     info = ExtractorInfo(
         id="color-layout-tags",
-        version="v1",
+        version="v2",
         capabilities=["tag"],
-        config_hash="share>=0.05;grid=16",
+        config_hash="share>=0.05;grid=16;stats=image-stats-v1",
         languages=["ja"],
     )
 
@@ -117,18 +118,10 @@ class ColorLayoutTagExtractor:
         width, height = image.size
         orientation = "横長" if width > height else "縦長" if height > width else "正方形"
         tags.append({"label": orientation, "confidence": 1.0})
-        gray = image.convert("L").resize((1, 1))
-        brightness = gray.getpixel((0, 0)) / 255
-        tags.append(
-            {
-                "label": "明るい"
-                if brightness >= 0.6
-                else "暗い"
-                if brightness <= 0.3
-                else "中間の明るさ",
-                "confidence": 1.0,
-            }
-        )
+        # 明暗は describe_image の先頭の語。以降は構図・彩度・主体の位置などで、確信度は少し下げる
+        phrases = describe_image(image)
+        tags.append({"label": phrases[0], "confidence": 1.0})
+        tags += [{"label": phrase, "confidence": 0.9} for phrase in phrases[1:]]
         return tags
 
 
@@ -143,9 +136,9 @@ class ColorLayoutTagExtractor:
 class ColorLayoutCaptionExtractor:
     info = ExtractorInfo(
         id="color-layout-caption",
-        version="v1",
+        version="v2",
         capabilities=["caption"],
-        config_hash="top=2;grid=16",
+        config_hash="top=2;grid=16;stats=image-stats-v1",
         languages=["ja"],
     )
 
@@ -157,14 +150,15 @@ class ColorLayoutCaptionExtractor:
     #     image: RGBのPillow画像
     #   ]
     #   戻り値: [
-    #     caption: 例「赤と白が中心の横長の画像」
+    #     caption: 例「赤と白が中心の横長の画像。明るい、上が明るい、鮮やか、中央に主体」
     #   ]
     # }
     def extract(self, image: Any) -> str:
         top = [name for name, _ in color_shares(image)[:2]]
         width, height = image.size
         orientation = "横長" if width > height else "縦長" if height > width else "正方形"
-        return f"{'と'.join(top)}が中心の{orientation}の画像"
+        base = f"{'と'.join(top)}が中心の{orientation}の画像"
+        return f"{base}。{'、'.join(describe_image(image))}"
 
 
 # {
