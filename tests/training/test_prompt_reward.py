@@ -52,3 +52,26 @@ def test_adherence_rewards_the_named_color_and_penalises_other_colors() -> None:
 def test_text_attr_is_a_registered_record_only_component() -> None:
     assert "text_attr" in REWARD_COMPONENTS
     assert RewardConfig().training_weights["text_attr"] == 0.0
+
+
+def test_old_config_without_text_attr_keeps_its_hash() -> None:
+    from image_drawer.training import TrainConfig
+
+    data = TrainConfig().to_dict()
+    assert "text_attr" not in data["reward"]["training_weights"]  # 0なら従来と同じ辞書
+    restored = TrainConfig.from_dict(data)
+    assert restored.reward.training_weights["text_attr"] == 0.0
+    assert restored.config_hash() == TrainConfig().config_hash()
+
+
+def test_text_gain_scales_text_features_and_keeps_default_hash() -> None:
+    from image_drawer.training import TrainConfig
+    from image_drawer.training.policy_features import build_features
+
+    assert "text_gain" not in TrainConfig().to_dict()
+    boosted = TrainConfig(text_gain=4.0)
+    assert TrainConfig.from_dict(boosted.to_dict()).text_gain == 4.0
+    assert boosted.config_hash() != TrainConfig().config_hash()
+    with pytest.raises(ValueError):
+        TrainConfig(text_gain=0.0)
+    assert build_features.__defaults__ == (1.0,)
