@@ -27,6 +27,7 @@ REWARD_COMPONENTS: tuple[str, ...] = (
     "color",
     "perceptual",
     "text_match",
+    "text_attr",
     "progress",
     "action_cost",
     "final_bonus",
@@ -35,7 +36,9 @@ REWARD_COMPONENTS: tuple[str, ...] = (
 
 # 記録・評価だけに使い、更新には使わない成分(重み0)。outline/color/perceptualは
 # progress(potentialの差)を特徴群で分解した記録で、学習はprogressで行う(二重計上しない)。
-_RECORD_ONLY_COMPONENTS = frozenset({"shape", "outline", "color", "perceptual", "text_match"})
+_RECORD_ONLY_COMPONENTS = frozenset(
+    {"shape", "outline", "color", "perceptual", "text_match", "text_attr"}
+)
 
 
 # {
