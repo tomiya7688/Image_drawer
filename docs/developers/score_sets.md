@@ -35,4 +35,8 @@ Runtimeのモック`EVALUATE`は、`Image`または`ImageSet`を受け取り、�
 
 利用者は`python -m pip install -e ".[openclip]"`を実行し、OpenCLIP ViT-B-32 `laion2b_s34b_b79k`のsafetensors重みをローカルの`models/`に用意してください。`EVALUATE`のbackendに`openclip_quality`、`weights_path`にそのファイルを指定します。評価対象のImage Artifactにはローカル画像のパスを`uri`として設定します。モデルや画像はGitへ追加しないでください。
 
+### 実行デバイスとメモリ不足時の動作
+
+`device`は既定が`auto`で、CUDAが使えればGPU、使えなければCPUで実行します。`cuda`や`cpu`を明示した場合はその指定を尊重します。CUDAではfp16のautocast（GTX 1080はbf16に非対応のためfp16）、`inference_mode`、`batch_size`（既定16）の画像バッチ推論、`pin_memory`と`non_blocking`の転送を使います。メモリ不足になった場合は、バッチ縮小、バッチ1のfp32、CPUの順に自動で戻します。実機GPUでの速度とfp16/fp32の得点一致度は未確認です。重い評価の実行は共通キュー`gpu-training`を経由します。
+
 重みのSHA-256を評価器のバージョンとして記録します。透明部分は白背景に合成し、OpenCLIPの標準前処理で中央を切り出します。そのため、画像の端は評価に含まれない場合があります。

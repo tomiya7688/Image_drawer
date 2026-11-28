@@ -157,7 +157,11 @@ class OpenClipQualityStep(Step):
         step_type="EVALUATE",
         input_types=(("Image", "ImageSet"),),
         output_type="ScoreSet",
-        parameters={"weights_path": ParameterSpec(str, required=True)},
+        parameters={
+            "weights_path": ParameterSpec(str, required=True),
+            "device": ParameterSpec(str, default="auto", choices=("auto", "cuda", "cpu")),
+            "batch_size": ParameterSpec(int, default=16),
+        },
         capabilities=frozenset({"evaluation", "local-model"}),
     )
 
@@ -178,7 +182,11 @@ class OpenClipQualityStep(Step):
     #   ]
     # }
     def run(self, inputs, params, context):
-        evaluator = OpenClipQualityEvaluator(params["weights_path"])
+        evaluator = OpenClipQualityEvaluator(
+            params["weights_path"],
+            device=params.get("device", "auto"),
+            batch_size=params.get("batch_size", 16),
+        )
         score_set = evaluator.evaluate(image_candidates(inputs[0]), context)
         return context.make_artifact(
             "ScoreSet",
