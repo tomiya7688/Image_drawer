@@ -71,12 +71,16 @@ def _load(family: str, directory: Path, device: str = "auto") -> _LoadedModel:
                 "unavailable", "onnxruntimeがありません(pip install image-drawer[tagger])"
             ) from error
         available = ort.get_available_providers()
-        providers = (
-            ["CUDAExecutionProvider", "CPUExecutionProvider"]
-            if device == "auto" and "CUDAExecutionProvider" in available
-            else ["CPUExecutionProvider"]
-        )
-        session = ort.InferenceSession(str(model_file), providers=providers)
+        providers = ["CPUExecutionProvider"]
+        if device == "auto":
+            # CUDA(新しいNVIDIA GPU)→DirectML(DX12のGPU全般。GTX 10系などCUDA 13非対応でも動く)の順
+            gpu = [n for n in ("CUDAExecutionProvider", "DmlExecutionProvider") if n in available]
+            providers = [*gpu, "CPUExecutionProvider"]
+        options = ort.SessionOptions()
+        if "DmlExecutionProvider" in providers:  # DirectMLの必須設定
+            options.enable_mem_pattern = False
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        session = ort.InferenceSession(str(model_file), options, providers=providers)
         first = session.get_inputs()[0]
         shape = list(first.shape)
         nchw = family.startswith("pixai")
@@ -131,7 +135,7 @@ class LocalOnnxTagProvider:
     threshold: float = 0.35
     character_threshold: float = 0.85
     backend: str = "local_onnx"
-    device: str = "auto"  # "auto"はCUDAが使えれば使い、無ければCPU。"cpu"は常にCPU
+    device: str = "auto"  # "auto"はCUDA→DirectMLの順にGPUを使い、無ければCPU。"cpu"は常にCPU
 
     def __post_init__(self) -> None:
         if self.family not in FAMILIES:
