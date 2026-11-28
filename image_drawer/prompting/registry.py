@@ -126,6 +126,7 @@ class PreprocessorRegistry:
         self.formatters: dict[str, TagFormatter] = {"default": TagFormatter()}
         self.prompt_formatters: dict[str, PromptFormatter] = {}
         self.caption_chain: tuple[str, ...] = ()
+        self.tag_merge = False  # Trueなら全Taggerを合算する(既定は順番に試して最初の成功を使う)
         self.tag_chain: tuple[str, ...] = ()
         self.verifier_id: str | None = None
         self.normalizer_id = "default"
@@ -330,6 +331,10 @@ class PreprocessorRegistry:
             else:
                 self.register_verifier(entry["id"], provider)
 
+        tag_merge = settings.get("tag_merge", False)
+        if not isinstance(tag_merge, bool):
+            raise ValueError("tag_mergeはtrue/false")
+        self.tag_merge = tag_merge
         normalizer = settings.get("tag_normalizer", {})
         if not isinstance(normalizer, dict):
             raise ValueError("tag_normalizer設定が不正")
@@ -453,6 +458,7 @@ class PreprocessorRegistry:
             [self.tag_models[name] for name in self.tag_chain],
             normalizer=self.normalizers[self.normalizer_id],
             formatter=self.formatters[self.formatter_id],
+            merge=self.tag_merge,
         )
 
     def build(self) -> ImageTrainingPreprocessor:

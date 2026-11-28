@@ -471,7 +471,9 @@ class TaggingPipeline:
         *,
         normalizer: TagNormalizer | None = None,
         formatter: TagFormatter | None = None,
+        merge: bool = False,
     ) -> None:
+        self.merge = merge
         self.providers = tuple(providers)
         if not self.providers:
             raise ValueError("少なくとも1つのTaggerが必要")
@@ -495,12 +497,15 @@ class TaggingPipeline:
             "normalizer": self.normalizer.config_fingerprint,
             "formatter": self.formatter.config_fingerprint,
             "tag_schema_version": "idraw-tag-normalizer/v1",
+            "merge": self.merge,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
     def extract(self, image: bytes, mime_type: str) -> TagExtractionResult:
         if not image or mime_type not in {"image/png", "image/jpeg", "image/webp"}:
             raise ValueError("PNG/JPEG/WebP画像が必要")
+        if self.merge:
+            return self._extract_merged(image, mime_type)
         attempts: list[ExtractionAttempt] = []
         for index, provider in enumerate(self.providers):
             try:
@@ -530,6 +535,58 @@ class TaggingPipeline:
                 )
         report = ",".join(f"{a.provider_id}:{a.status}" for a in attempts)
         raise PromptExtractionError("all_taggers_failed", report)
+
+    # {
+    #   責務: [ _extract_merged: 全Taggerの結果を、重複を除いて1つにまとめる(合算モード) ]
+    #   処理: [
+    #     1: 各Taggerを呼び、正規化する。失敗したTaggerは記録して飛ばす(1つも成功しなければ失敗)
+    #     2: 重複判定は、アンダーバーを空白に直して小文字にしたラベル(PixAIはアンダーバー、WDは空白でも同じタグ)
+    #     3: 重複は確信度が高い方を残し、categoryも残した方のものを使う
+    #   ]
+    # }
+    def _extract_merged(self, image: bytes, mime_type: str) -> TagExtractionResult:
+        attempts: list[ExtractionAttempt] = []
+        best: dict[str, ScoredTag] = {}
+        rating = ""
+        caption = ""
+        used: list[str] = []
+        for provider in self.providers:
+            try:
+                tag_set = self.normalizer.normalize(provider.tag(image, mime_type))
+            except PromptExtractionError as exc:
+                attempts.append(ExtractionAttempt(provider.provider_id, provider.model_id, exc.kind))
+                if exc.kind == "invalid_input":
+                    break
+                continue
+            except (TimeoutError, OSError):
+                attempts.append(
+                    ExtractionAttempt(provider.provider_id, provider.model_id, "unavailable")
+                )
+                continue
+            except Exception:  # noqa: BLE001 - 想定外の例外でも次のTaggerへ進む。文面は残さない
+                attempts.append(
+                    ExtractionAttempt(provider.provider_id, provider.model_id, "unexpected_error")
+                )
+                continue
+            attempts.append(ExtractionAttempt(provider.provider_id, provider.model_id, "ok"))
+            used.append(provider.model_id)
+            rating = rating or tag_set.rating
+            caption = caption or tag_set.caption
+            for tag in tag_set.tags:
+                key = tag.label.replace("_", " ").casefold()
+                if key not in best or tag.confidence > best[key].confidence:
+                    best[key] = tag
+        if not used:
+            report = ",".join(f"{a.provider_id}:{a.status}" for a in attempts)
+            raise PromptExtractionError("all_taggers_failed", report)
+        merged = TagSet(tuple(best.values()), caption=caption, rating=rating)
+        return TagExtractionResult(
+            prepared=self.formatter.format(merged),
+            model_id="+".join(used),
+            attempts=tuple(attempts),
+            fallback_used=False,
+            cache_key=self.cache_key(image),
+        )
 
     def extract_image_file(self, image_path: str | Path) -> TagExtractionResult:
         path = Path(image_path)
