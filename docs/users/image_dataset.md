@@ -46,6 +46,17 @@ image-drawer-dataset register <画像のディレクトリ> --dataset <保存先
 
 `--tagger`と`--captioner`を指定しなければ、設定の抽出器（`prompting:caption:<profile_id>`、`prompting:tags:<profile_id>`）が使われます。説明文は短文・標準文・詳細文が作られ、学習用の文は標準文です。タグは文へ追記されず、別に保存されます（rating・作品名・画風・metaは文に使われません）。学習時に文の長さを変える場合は、`iter_samples`の`variant_seed`を指定します（短文40%・標準文40%・詳細文20%）。選ばれたモデル、失敗の記録、検証の結果は`manifest.json`の`extraction_trace`に残ります。通信が失敗した画像は登録され、`quality_issues`に`extractor_failed`が記録されます。この結果はキャッシュされず、次の登録で再試行されます。
 
+### アプリ内のTaggerでタグを作る
+
+PixAI Tagger v0.9とWD ViT-large v3は、サーバーを起動せずアプリ内で動かせます。画像は外部へ送られません。重みのONNXと`selected_tags.csv`は、リポジトリへ含めず`models/taggers/pixai-v0.9/`と`models/taggers/wd-vit-large-v3/`に置きます。置き場所は環境変数`IMAGE_DRAWER_TAGGER_DIR`でも変えられます。取得は自動では行いません。
+
+```bash
+pip install "image-drawer[tagger]"
+image-drawer-dataset register <画像のディレクトリ> --dataset <保存先> --extractor-settings docs/users/tagger_local_settings.example.json
+```
+
+[設定例](tagger_local_settings.example.json)の`"tag_merge": true`は、2つのTaggerの結果を重複なしで1つにまとめます。PixAIのアンダーバー区切り（`white_background`）とWDの空白区切り（`white background`）は同じタグとして扱い、確信度が高い方を残します。省略すると、順番に試して最初に成功した結果だけを使います。
+
 ### 既定では画像は外部へ送られません
 
 `localhost`、`127.0.0.1`、`::1`以外のホストへ画像を送る場合は、次の**三つがすべて**必要です。どれかが欠けると、画像を送らずに停止します。

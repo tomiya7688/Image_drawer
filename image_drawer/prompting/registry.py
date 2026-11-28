@@ -22,6 +22,7 @@ from .core import (
 )
 from .joycaption import JoyCaptionVisionProvider
 from .openai_compatible import OpenAICompatibleVisionProvider
+from .local_tagger import LocalOnnxTagProvider
 from .tagger_http import HTTPTagProvider
 from .tagging import (
     PreparedTags,
@@ -137,6 +138,7 @@ class PreprocessorRegistry:
         self.register_adapter("openai_compatible", "caption", self._vision_adapter)
         self.register_adapter("joycaption", "caption", self._joycaption_adapter)
         self.register_adapter("tagger_http", "tagger", self._tagger_adapter)
+        self.register_adapter("local_onnx_tagger", "tagger", self._local_tagger_adapter)
 
     @staticmethod
     def _ensure_new(target: dict, name: str) -> None:
@@ -205,6 +207,17 @@ class PreprocessorRegistry:
         if entry.get("json_mode", False) is not False:
             raise ValueError("JoyCaptionはjson_mode=falseで登録してください")
         return JoyCaptionVisionProvider(PreprocessorRegistry._vision_adapter(entry))
+
+    @staticmethod
+    def _local_tagger_adapter(entry: dict) -> LocalOnnxTagProvider:
+        return LocalOnnxTagProvider(
+            provider_id=entry["id"],
+            model_id=entry["model_id"],
+            family=entry["family"],
+            model_dir=entry.get("model_dir", ""),
+            threshold=entry.get("threshold", 0.35),
+            character_threshold=entry.get("character_threshold", 0.85),
+        )
 
     @staticmethod
     def _tagger_adapter(entry: dict) -> HTTPTagProvider:
