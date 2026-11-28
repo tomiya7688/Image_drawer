@@ -94,3 +94,14 @@ def test_invalid_batch_size_is_rejected(tmp_path):
     weights.write_bytes(b"x")
     with pytest.raises(ValueError):
         OpenClipQualityEvaluator(str(weights), batch_size=0)
+
+
+def test_rejects_bad_device_and_bool_batch(tmp_path):
+    import pytest
+
+    weights = tmp_path / "w.safetensors"
+    weights.write_bytes(b"x")
+    with pytest.raises(ValueError):
+        OpenClipQualityEvaluator(str(weights), device="gpu")
+    with pytest.raises(ValueError):
+        OpenClipQualityEvaluator(str(weights), batch_size=True)

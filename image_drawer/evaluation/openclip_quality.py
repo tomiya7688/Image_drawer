@@ -122,7 +122,9 @@ class OpenClipQualityEvaluator:
         self.weights_path = Path(weights_path)
         if self.weights_path.suffix != ".safetensors" or not self.weights_path.is_file():
             raise ValueError("weights_path must point to an existing .safetensors file")
-        if not isinstance(batch_size, int) or batch_size < 1:
+        if device not in ("auto", "cuda", "cpu"):
+            raise ValueError("device must be auto, cuda or cpu")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         self.device = device
         self.batch_size = batch_size
