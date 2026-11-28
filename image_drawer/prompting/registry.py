@@ -392,8 +392,9 @@ class PreprocessorRegistry:
             (caption_chain, self.caption_models, "caption"),
             (tag_chain, self.tag_models, "tagger"),
         ):
-            if not chain or len(chain) > 256 or len(set(chain)) != len(chain):
-                raise ValueError(f"{label} chainは1〜256件の重複なしの順序付きID")
+            # 片側だけ使う設定を許す(空はその側を使わない)。両方空の設定は登録側が拒否する
+            if len(chain) > 256 or len(set(chain)) != len(chain):
+                raise ValueError(f"{label} chainは256件までの重複なしの順序付きID")
             if any(name not in available for name in chain):
                 raise ValueError(f"{label} chainに未登録のモデルが含まれる")
         if verifier_id is not None and verifier_id not in self.verifiers:
