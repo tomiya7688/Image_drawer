@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
 from .core import ExtractionAttempt, PromptExtractionError, _detect_mime
+from .tag_taxonomy import TAXONOMY_CATEGORIES, TAXONOMY_VERSION, classify_tag
 
 
 @dataclass(frozen=True)
@@ -224,6 +225,7 @@ _ALIAS = {
     "situations": "situation",
 }
 _SUPPORTED = {
+    *TAXONOMY_CATEGORIES,
     "general",
     "character",
     "copyright",
@@ -282,6 +284,7 @@ class TagNormalizer:
                 "character": self.character_confidence,
                 "overrides": self.overrides,
                 "extra_categories": sorted(self.extra_categories),
+                "taxonomy": TAXONOMY_VERSION,
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -294,6 +297,9 @@ class TagNormalizer:
             return self.overrides[name]
         if origin != "general":
             return origin
+        found = classify_tag(name)
+        if found != "general":
+            return found
         for category, hints in _SEMANTIC_HINTS.items():
             if any(
                 name == hint or name.endswith(" " + hint) or name.startswith(hint + " ")
@@ -554,7 +560,9 @@ class TaggingPipeline:
             try:
                 tag_set = self.normalizer.normalize(provider.tag(image, mime_type))
             except PromptExtractionError as exc:
-                attempts.append(ExtractionAttempt(provider.provider_id, provider.model_id, exc.kind))
+                attempts.append(
+                    ExtractionAttempt(provider.provider_id, provider.model_id, exc.kind)
+                )
                 if exc.kind == "invalid_input":
                     break
                 continue

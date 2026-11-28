@@ -7,5 +7,5 @@
   "tag_chain": ["wd", "pixai"],
   "tag_merge": true,
   "tag_normalizer": {"min_confidence": 0.35, "character_confidence": 0.85},
-  "tag_formatter": {"include_style": false, "include_copyright": false, "include_rating": false, "include_meta": false, "exclude_quality_fillers": true}
+  "tag_formatter": {"include_style": true, "include_copyright": false, "include_rating": false, "include_meta": false, "exclude_quality_fillers": true}
 }

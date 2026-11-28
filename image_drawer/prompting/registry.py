@@ -217,6 +217,7 @@ class PreprocessorRegistry:
             model_dir=entry.get("model_dir", ""),
             threshold=entry.get("threshold", 0.35),
             character_threshold=entry.get("character_threshold", 0.85),
+            device=entry.get("device", "auto"),
         )
 
     @staticmethod

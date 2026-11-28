@@ -33,6 +33,9 @@ from image_drawer.dataset.registry import ExtractorRegistry
 
 PROMPT_BUILDER_VERSION = "prompt-builder-v1"
 PROMPT_BUILDER_V2 = "prompt-builder-v2"
+PROMPT_BUILDER_V3 = "prompt-builder-v3"  # 区分つきタグを、区分ごとの見出しで並べる
+PER_CATEGORY_LIMIT = 4  # 1つの区分から入れるタグの上限(確信度の高い順)
+GENERAL_LIMIT = 3  # 区分に分けられなかったタグの上限
 SPLIT_RATIOS = (("train", 0.8), ("validation", 0.1), ("test", 0.1))
 
 
@@ -111,8 +114,42 @@ def build_prompt(caption: str, tags: list[dict[str, Any]]) -> str:
 #     version: "prompt-builder-v1" または "prompt-builder-v2"
 #   ]
 # }
-def prompt_builder_version(captioner: Any) -> str:
-    return PROMPT_BUILDER_V2 if hasattr(captioner, "extract_variants") else PROMPT_BUILDER_VERSION
+def prompt_builder_version(captioner: Any, tagger: Any = None) -> str:
+    if hasattr(captioner, "extract_variants"):
+        return PROMPT_BUILDER_V2
+    if getattr(tagger, "categorized_tags", False):
+        return PROMPT_BUILDER_V3
+    return PROMPT_BUILDER_VERSION
+
+
+# {
+#   責務: [
+#     build_prompt_v3: 説明文のあとに、区分ごと(人物・髪・顔・年齢体格・服装・表情・ポーズ・構図・カメラ・建物・背景・状況・絵柄)の
+#       見出し付きでタグを並べる(PromptBuilder v3)
+#   ]
+#   処理: [
+#     1: in_promptのタグだけを区分ごとに集め、確信度の高い順に上限まで取る(説明文に含まれる語は除く)
+#     2: 区分は固定の順(人物から絵柄)に並べ、「見出し: タグ, タグ」を句点でつなぐ
+#   ]
+#   引数: [ caption: 説明文、tags: category・confidence・labelを持つタグ ]
+#   戻り値: [ prompt: 学習用prompt ]
+# }
+def build_prompt_v3(caption: str, tags: list[dict[str, Any]]) -> str:
+    from image_drawer.prompting.tag_taxonomy import CATEGORY_LABELS, CATEGORY_ORDER
+
+    by_category: dict[str, list[dict[str, Any]]] = {}
+    for tag in tags:
+        if tag.get("in_prompt", True) is False or tag["label"] in caption:
+            continue
+        by_category.setdefault(tag.get("category", "general"), []).append(tag)
+    parts = []
+    for category in CATEGORY_ORDER:
+        chosen = sorted(by_category.get(category, []), key=lambda t: (-t["confidence"], t["label"]))
+        limit = GENERAL_LIMIT if category == "general" else PER_CATEGORY_LIMIT
+        labels = [tag["label"] for tag in chosen[:limit]]
+        if labels:
+            parts.append(f"{CATEGORY_LABELS[category]}: {', '.join(labels)}")
+    return "。".join(part for part in [caption.strip("。 "), *parts] if part)
 
 
 # {
@@ -316,6 +353,8 @@ def _build_entry(
     tags, caption, issues = extraction.tags, extraction.caption, extraction.issues
     if context.builder_version == PROMPT_BUILDER_V2:
         prompt = build_prompt_v2(caption, tags, extraction.variants)
+    elif context.builder_version == PROMPT_BUILDER_V3:
+        prompt = build_prompt_v3(caption, tags)
     else:
         prompt = build_prompt(caption, tags)
     if source is None and previous is not None and previous.source_prompt:
@@ -407,7 +446,7 @@ def register_images(
         registry.captioner(captioner_id),
         seed,
     )
-    context.builder_version = prompt_builder_version(context.captioner)
+    context.builder_version = prompt_builder_version(context.captioner, context.tagger)
     prepare_egress([context.tagger, context.captioner], dataset_dir, allow_external_upload)
     report = IngestReport()
     previous: dict[str, TrainingImage] = {}

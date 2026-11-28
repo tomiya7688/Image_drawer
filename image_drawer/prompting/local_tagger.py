@@ -54,8 +54,8 @@ def model_dir_for(family: str, model_dir: str = "") -> Path:
 #   責務: [ _load: model.onnxとselected_tags.csvを読み、セッションを作る(同じ場所は使い回す) ]
 #   エラー: [ PromptExtractionError: 重み・依存ライブラリが無い(kind=unavailable) ]
 # }
-def _load(family: str, directory: Path) -> _LoadedModel:
-    key = f"{family}|{directory.resolve()}"
+def _load(family: str, directory: Path, device: str = "auto") -> _LoadedModel:
+    key = f"{family}|{directory.resolve()}|{device}"
     with _SESSIONS_LOCK:
         if key in _SESSIONS:
             return _SESSIONS[key]
@@ -70,7 +70,13 @@ def _load(family: str, directory: Path) -> _LoadedModel:
             raise PromptExtractionError(
                 "unavailable", "onnxruntimeがありません(pip install image-drawer[tagger])"
             ) from error
-        session = ort.InferenceSession(str(model_file), providers=["CPUExecutionProvider"])
+        available = ort.get_available_providers()
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if device == "auto" and "CUDAExecutionProvider" in available
+            else ["CPUExecutionProvider"]
+        )
+        session = ort.InferenceSession(str(model_file), providers=providers)
         first = session.get_inputs()[0]
         shape = list(first.shape)
         nchw = family.startswith("pixai")
@@ -125,12 +131,15 @@ class LocalOnnxTagProvider:
     threshold: float = 0.35
     character_threshold: float = 0.85
     backend: str = "local_onnx"
+    device: str = "auto"  # "auto"はCUDAが使えれば使い、無ければCPU。"cpu"は常にCPU
 
     def __post_init__(self) -> None:
         if self.family not in FAMILIES:
             raise ValueError(f"familyは{FAMILIES}のどれか: {self.family}")
         if not self.provider_id or not self.model_id:
             raise ValueError("TaggerのID・モデルを指定する")
+        if self.device not in {"auto", "cpu"}:
+            raise ValueError('deviceは"auto"か"cpu"')
         for value in (self.threshold, self.character_threshold):
             if type(value) not in {int, float} or not 0 <= value <= 1:
                 raise ValueError("Tagger閾値は0〜1")
@@ -159,7 +168,7 @@ class LocalOnnxTagProvider:
     def tag(self, image: bytes, mime_type: str) -> object:
         if not image or mime_type not in {"image/png", "image/jpeg", "image/webp"}:
             raise PromptExtractionError("invalid_input", "Taggerへ送る画像が不正")
-        model = _load(self.family, model_dir_for(self.family, self.model_dir))
+        model = _load(self.family, model_dir_for(self.family, self.model_dir), self.device)
         array = _prepare(model, image)
         with model.lock:
             scores = model.session.run([model.output_name], {model.input_name: array})[0][0]

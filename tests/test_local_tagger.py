@@ -53,3 +53,9 @@ def test_adapter_is_registered_for_settings_files() -> None:
         }
     )
     assert registry.build_tag_pipeline().merge is True
+
+
+def test_device_must_be_auto_or_cpu() -> None:
+    assert LocalOnnxTagProvider("x", "m", "pixai-v0.9").device == "auto"
+    with pytest.raises(ValueError):
+        LocalOnnxTagProvider("x", "m", "pixai-v0.9", device="tpu")

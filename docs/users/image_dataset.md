@@ -57,6 +57,12 @@ image-drawer-dataset register <画像のディレクトリ> --dataset <保存先
 
 [設定例](tagger_local_settings.example.json)の`"tag_merge": true`は、2つのTaggerの結果を重複なしで1つにまとめます。PixAIのアンダーバー区切り（`white_background`）とWDの空白区切り（`white background`）は同じタグとして扱い、確信度が高い方を残します。省略すると、順番に試して最初に成功した結果だけを使います。
 
+### タグの区分とprompt
+
+アプリ内Taggerなど、区分つきのタグを返す抽出器を使うと、学習用promptはタグを区分ごとの見出しで並べます（PromptBuilder v3）。区分は、人物・髪・顔・年齢・体格・服装・表情・ポーズ・構図・カメラ・建物・背景・状況・絵柄です。語彙が多いため、区分は語の一致で決める規則（`tag_taxonomy.py`）で分け、どれにも当たらないタグは「その他」に入れます。1つの区分から入れるのは確信度の高い順に4個まで、「その他」は3個までです。署名や透かしなどの付帯タグ（meta）はpromptに入れません。
+
+例: `…の画像。人物: 1girl, solo。髪: black hair。顔: red eyes。服装: school uniform。表情: smile。ポーズ: standing。構図: full body。背景: grass。絵柄: monochrome。その他: book`
+
 ### 既定では画像は外部へ送られません
 
 `localhost`、`127.0.0.1`、`::1`以外のホストへ画像を送る場合は、次の**三つがすべて**必要です。どれかが欠けると、画像を送らずに停止します。
