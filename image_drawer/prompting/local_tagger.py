@@ -80,6 +80,8 @@ def _load(family: str, directory: Path, device: str = "auto") -> _LoadedModel:
         if "DmlExecutionProvider" in providers:  # DirectMLの必須設定
             options.enable_mem_pattern = False
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            # 既定(ALL)の最適化は一部モデルでDirectMLの初期化に失敗し、後続の実行が落ちる
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         session = ort.InferenceSession(str(model_file), options, providers=providers)
         first = session.get_inputs()[0]
         shape = list(first.shape)
@@ -116,12 +118,13 @@ def _prepare(model: _LoadedModel, data: bytes) -> Any:
         resized = rgb.resize((model.side, model.side), Image.BILINEAR)
         array = np.asarray(resized, dtype=np.float32) / 255.0
         array = (array - 0.5) / 0.5
-        return np.expand_dims(array.transpose(2, 0, 1), 0)
+        return np.ascontiguousarray(np.expand_dims(array.transpose(2, 0, 1), 0))  # DirectMLは非連続を嫌う
     side = max(rgb.size)
     square = Image.new("RGB", (side, side), (255, 255, 255))
     square.paste(rgb, ((side - rgb.width) // 2, (side - rgb.height) // 2))
     square = square.resize((model.side, model.side), Image.BICUBIC)
-    return np.expand_dims(np.asarray(square, dtype=np.float32)[:, :, ::-1], 0)
+    bgr = np.asarray(square, dtype=np.float32)[:, :, ::-1]
+    return np.ascontiguousarray(np.expand_dims(bgr, 0))  # DirectMLは非連続を嫌う
 
 
 @dataclass(frozen=True)
