@@ -40,6 +40,12 @@ def test_fixed_words_and_dictionary_longest_match() -> None:
     assert _tags("ツインテ") == ["twintails"]  # 短い語に分割されない
 
 
+def test_kana_variants_share_one_entry() -> None:
+    table = {"ネコミミ": ("cat_ears",), "ねこ": ("cat",)}
+    assert [m.tag for m in translate("ねこみみ", table, None)] == ["cat_ears"]
+    assert [m.tag for m in translate("ネコ", table, None)] == ["cat"]
+
+
 def test_vocab_filters_unknown_tags_and_none_means_unrestricted() -> None:
     assert _tags("緑の髪") == []  # green_hairは語彙にない
     assert _tags("緑の髪", None) == ["green_hair"]

@@ -38,6 +38,7 @@ image-drawer-draw = "image_drawer.inference.cli:main"
 
 [tool.setuptools.package-data]
 "image_drawer.drawing" = ["data/*.json"]
+"image_drawer.prompting" = ["data/*.json", "data/NOTICE.txt"]
 
 [tool.setuptools.packages.find]
 where = ["."]

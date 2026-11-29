@@ -1,0 +1,5 @@
+ja_tag_dictionary.json の日本語訳は、PYU224/tagdb-updater (MIT License, Copyright (c) 2026 PYU224)
+https://github.com/PYU224/tagdb-updater の dist/danbooru-general-jp.csv(2026-11-23生成)から、
+WD・PixAI の語彙に含まれるタグだけを抜き出して作成した。訳の一部は機械翻訳・コミュニティ訳で、誤訳を含み得る。
+追加の対応(SUPPLEMENT)は scripts/build_ja_dictionary.py に手書きで記載している。
+MIT License の全文は上記リポジトリの LICENSE.txt を参照。

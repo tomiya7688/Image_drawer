@@ -78,6 +78,15 @@ def load_dictionary(path: Path) -> dict[str, tuple[str, ...]]:
     return {unicodedata.normalize("NFKC", k): tuple(v) for k, v in raw.items()}
 
 
+# {
+#   責務: [ fold_kana: カタカナをひらがなに寄せる(表記の揺れを吸収。文字数は変えない) ]
+#   引数: [ text: 文字列 ]
+#   戻り値: [ folded: ひらがなに寄せた文字列 ]
+# }
+def fold_kana(text: str) -> str:
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
+
+
 def _pick(candidates: tuple[str, ...], vocab: set[str] | None) -> str | None:
     for tag in candidates:
         if vocab is None or tag in vocab:
@@ -117,9 +126,14 @@ def translate(
             tag = _pick(tags, vocab)
             if tag and claim(match.start(), match.end()):
                 found.append((match.start(), TagMatch(tag, "fixed", word, 0.9)))
-    for word in sorted(dictionary or {}, key=len, reverse=True):
-        for match in re.finditer(re.escape(word), sentence):
-            tag = _pick(dictionary[word], vocab)  # type: ignore[index]
+    folded_sentence = fold_kana(sentence)
+    folded_table: dict[str, tuple[str, ...]] = {}
+    for word, tags in (dictionary or {}).items():  # 表記揺れ(ネコミミ/ねこみみ)は同じ語として束ねる
+        key = fold_kana(word)
+        folded_table[key] = tuple(dict.fromkeys(folded_table.get(key, ()) + tags))
+    for word in sorted(folded_table, key=len, reverse=True):
+        for match in re.finditer(re.escape(word), folded_sentence):
+            tag = _pick(folded_table[word], vocab)
             if tag and claim(match.start(), match.end()):
                 found.append((match.start(), TagMatch(tag, "dictionary", word, 0.9)))
     result: list[TagMatch] = []
