@@ -120,6 +120,27 @@ def distance_to_segment(lab: NDArray[np.float64], targets: list[str]) -> NDArray
 
 
 # {
+#   責務: [ palette_mask: 固定256色パレットのうち、目標(代表色または線分)の範囲に入る色番号の真偽を返す ]
+#   処理: [ 1: パレット全色をLabにする 2: 目標までの距離がTOLERANCE未満の色を真にする 3: 1色も無ければ最も近い3色を真にする ]
+#   引数: [ targets: 代表色の名前(1色以上)、segment: Trueなら線分上(グラデーション)、Falseなら各色の範囲の和集合 ]
+#   戻り値: [ mask: 長さ256の真偽 ]
+# }
+def palette_mask(targets: list[str], segment: bool = False) -> NDArray[np.bool_]:
+    from image_drawer.drawing.palette import PALETTE
+
+    lab = srgb_to_lab(np.array(PALETTE, dtype=np.float64) / 255.0)
+    groups = [targets] if segment else [[name] for name in targets]
+    mask = np.zeros(len(lab), dtype=bool)
+    for group in groups:
+        distance = distance_to_segment(lab, group)
+        found = distance < TOLERANCE
+        if not found.any():
+            found[np.argsort(distance)[:3]] = True
+        mask |= found
+    return mask
+
+
+# {
 #   責務: [ nearest_anchor: 領域の画素の中央の色に最も近い代表色の名前を返す(読み出し用) ]
 #   引数: [ pixels: (N, 3)の0〜1のRGB ]
 #   戻り値: [ name: 代表色の名前 ]
