@@ -87,6 +87,15 @@ def color_words(text: str) -> list[str]:
 
 
 # {
+#   責務: [ color_spans: テキストから色の語の位置と代表色を出現順に返す(重複を除かない。部位ごとの割り当て用) ]
+#   引数: [ text: 文字列(NFKC・小文字化済みを渡す) ]
+#   戻り値: [ spans: (開始, 終了, 代表色の名前)の並び ]
+# }
+def color_spans(text: str) -> list[tuple[int, int, str]]:
+    return [(m.start(), m.end(), WORDS[m.group(0)]) for m in _PATTERN.finditer(text)]
+
+
+# {
 #   責務: [ distance_to_segment: Lab画素から、代表色の線分(1色なら点)までの重み付き距離を返す ]
 #   処理: [ 1: 明るさの軸を LIGHTNESS_WEIGHT の平方根で縮める 2: 点と線分の最短距離 ]
 #   引数: [ lab: (N, 3)、targets: 代表色の名前(1色以上) ]
