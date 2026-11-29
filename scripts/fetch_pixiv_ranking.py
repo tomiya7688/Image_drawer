@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 import time
 import urllib.request
 from pathlib import Path
+
+from PIL import Image
+
+WEBP_QUALITY = 85
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"
 REFERER = "https://www.pixiv.net/"
@@ -51,6 +56,27 @@ def master_url(thumb: str) -> str:
     return "https://i.pximg.net/img-master/" + thumb.split("/img-master/")[1]
 
 
+# {"責務": "画像bytesを非可逆webpへ変換する", "引数": "data: 元画像のbytes", "戻り値": "webpのbytes", "エラー": "画像として読めない場合はPILの例外"}
+def to_webp(data: bytes) -> bytes:
+    with Image.open(io.BytesIO(data)) as im:
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "WEBP", quality=WEBP_QUALITY, method=6)
+        return buf.getvalue()
+
+
+# {"責務": "取得済みのjpg/pngをwebpへ変換し、indexのfile欄も更新する", "引数": "out: 保存ルート", "副作用": "元画像を削除しindex.jsonlを書き換える"}
+def convert_existing(out: Path) -> None:
+    img_dir, index = out / "images", out / "index.jsonl"
+    for old in [p for p in img_dir.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png")]:
+        old.with_suffix(".webp").write_bytes(to_webp(old.read_bytes()))
+        old.unlink()
+    if index.exists():
+        rows = [json.loads(line) for line in index.read_text("utf-8").splitlines() if line]
+        for row in rows:
+            row["file"] = Path(row["file"]).with_suffix(".webp").name
+        index.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), "utf-8")
+
+
 # {"責務": "ランキングを巡回して画像を保存する", "引数": "args: コマンドライン引数", "戻り値": "終了コード", "副作用": "画像とindex.jsonlを書き込む"}
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
@@ -63,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
 
     img_dir = args.out / "images"
     img_dir.mkdir(parents=True, exist_ok=True)
+    convert_existing(args.out)
     index = args.out / "index.jsonl"
     seen = set()
     if index.exists():
@@ -87,8 +114,12 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception as exc:
                         print(f"skip {iid}: {exc}", file=sys.stderr)
                         continue
-                    path = img_dir / f"{iid}{Path(url).suffix}"
-                    path.write_bytes(data)
+                    path = img_dir / f"{iid}.webp"
+                    try:
+                        path.write_bytes(to_webp(data))
+                    except Exception as exc:
+                        print(f"skip {iid}: {exc}", file=sys.stderr)
+                        continue
                     meta = {
                         k: item.get(k)
                         for k in ("illust_id", "title", "tags", "user_name", "width", "height")
