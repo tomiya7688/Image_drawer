@@ -38,12 +38,23 @@ FIXED: dict[str, tuple[str, ...]] = {
     "メッシュ": ("streaked_hair",),
     "組み合わせ": ("multicolored_hair",),
 }
+# 動物 -> 英語。「猫耳」「猫の耳」「狐のしっぽ」を cat_ears / fox_tail へ組み立てる
+ANIMALS: dict[str, str] = {
+    "猫": "cat", "犬": "dog", "狐": "fox", "きつね": "fox", "兎": "rabbit", "うさぎ": "rabbit",
+    "うさ": "rabbit", "狼": "wolf", "熊": "bear", "牛": "cow", "馬": "horse", "鳥": "bird",
+}  # fmt: skip
+_ANIMAL_PART = re.compile(
+    "("
+    + "|".join(map(re.escape, sorted(ANIMALS, key=len, reverse=True)))
+    + ")(?:の)?(耳|みみ|ミミ|尻尾|しっぽ|シッポ)"
+)
 _COLOR_RE = "|".join(sorted(map(re.escape, COLORS), key=len, reverse=True))
 _ATTR_RE = "|".join(
     sorted((re.escape(w) for ws in ATTRIBUTES.values() for w in ws), key=len, reverse=True)
 )
 # 「青い髪」「青色の髪」「青髪」「水色の瞳」
 _COMPOSE = re.compile(rf"({_COLOR_RE})(?:い|色の|色|の)?({_ATTR_RE})")
+_COLOR_BEFORE = re.compile(rf"({_COLOR_RE})(?:い|色の|色|の)?$")
 _ATTR_OF = {w: name for name, ws in ATTRIBUTES.items() for w in ws}
 
 
@@ -87,6 +98,28 @@ def fold_kana(text: str) -> str:
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
 
 
+_KANA_ONLY = re.compile(r"^[ぁ-んァ-ヶー]+$")
+_KATAKANA = re.compile(r"[ァ-ヶー]")
+
+
+# {
+#   責務: [ _boundary_ok: 辞書の語が、別の語の一部に当たっていないかを確かめる ]
+#   処理: [ 1: かな1文字の語は拒否(助詞・語尾に当たる) 2: カタカナだけの語は、前後がカタカナなら拒否(ワンピースのピース等) ]
+#   引数: [ original: かなを畳む前の文、start/end: 一致の範囲、word: 辞書の語(畳み後) ]
+#   戻り値: [ ok: 採用してよければTrue ]
+# }
+def _boundary_ok(original: str, start: int, end: int, word: str) -> bool:
+    if len(word) == 1 and _KANA_ONLY.match(word):
+        return False
+    segment = original[start:end]
+    if _KATAKANA.fullmatch(segment[:1]) and all(_KATAKANA.fullmatch(c) for c in segment):
+        before = original[start - 1] if start else ""
+        after = original[end] if end < len(original) else ""
+        if (before and _KATAKANA.fullmatch(before)) or (after and _KATAKANA.fullmatch(after)):
+            return False
+    return True
+
+
 def _pick(candidates: tuple[str, ...], vocab: set[str] | None) -> str | None:
     for tag in candidates:
         if vocab is None or tag in vocab:
@@ -121,6 +154,11 @@ def translate(
         tag = _pick(tuple(f"{c}_{attr}" for c in COLORS[color]), vocab)
         if tag and claim(match.start(), match.end()):
             found.append((match.start(), TagMatch(tag, "compose", match.group(0), 0.95)))
+    for match in _ANIMAL_PART.finditer(sentence):
+        part = "ears" if match.group(2) in ("耳", "みみ", "ミミ") else "tail"
+        tag = _pick((f"{ANIMALS[match.group(1)]}_{part}",), vocab)
+        if tag and claim(match.start(), match.end()):
+            found.append((match.start(), TagMatch(tag, "compose", match.group(0), 0.95)))
     for word, tags in FIXED.items():
         for match in re.finditer(re.escape(word), sentence):
             tag = _pick(tags, vocab)
@@ -134,8 +172,16 @@ def translate(
     for word in sorted(folded_table, key=len, reverse=True):
         for match in re.finditer(re.escape(word), folded_sentence):
             tag = _pick(folded_table[word], vocab)
-            if tag and claim(match.start(), match.end()):
-                found.append((match.start(), TagMatch(tag, "dictionary", word, 0.9)))
+            if not (tag and _boundary_ok(sentence, match.start(), match.end(), word)):
+                continue
+            start, span = match.start(), word
+            prefix = _COLOR_BEFORE.search(sentence[:start])
+            if prefix and not any(used[prefix.start() : start]):
+                colored = _pick(tuple(f"{c}_{tag}" for c in COLORS[prefix.group(1)]), vocab)
+                if colored:  # 「白いワンピース」->white_dress
+                    tag, start, span = colored, prefix.start(), prefix.group(0) + word
+            if claim(start, match.end()):
+                found.append((start, TagMatch(tag, "dictionary", span, 0.9)))
     result: list[TagMatch] = []
     for _, item in sorted(found, key=lambda pair: pair[0]):
         if all(item.tag != seen.tag for seen in result):

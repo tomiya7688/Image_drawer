@@ -3,3 +3,7 @@ https://github.com/PYU224/tagdb-updater の dist/danbooru-general-jp.csv(2026-11
 WD・PixAI の語彙に含まれるタグだけを抜き出して作成した。訳の一部は機械翻訳・コミュニティ訳で、誤訳を含み得る。
 追加の対応(SUPPLEMENT)は scripts/build_ja_dictionary.py に手書きで記載している。
 MIT License の全文は上記リポジトリの LICENSE.txt を参照。
+
+en_tag_aliases.json は、同じ出典(danbooru-general.csv の別名列)から語彙内のタグだけを抜き出した。
+en_tag_synonyms.json は、Princeton WordNet 3.0 (https://wordnet.princeton.edu/license-and-commercial-use) の
+見出し語から scripts/build_en_synonyms.py で作成した。多義語の雑音を含み得る。

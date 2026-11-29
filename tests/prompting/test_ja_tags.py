@@ -60,3 +60,18 @@ def test_load_vocab_and_dictionary(tmp_path: Path) -> None:
     json_path = tmp_path / "dict.json"
     json_path.write_text('{"ツインテール": ["twintails"]}', encoding="utf-8")
     assert load_dictionary(json_path) == {"ツインテール": ("twintails",)}
+
+
+def test_katakana_inside_longer_word_and_single_kana_are_rejected() -> None:
+    table = {"ピース": ("v",), "ガ": ("moth",), "ワンピース": ("dress",)}
+    assert [m.tag for m in translate("ワンピース", table, None)] == ["dress"]
+    assert [m.tag for m in translate("ピース", table, None)] == ["v"]
+    assert translate("猫が座る", table, None) == []  # 助詞の「が」は蛾にならない
+
+
+def test_animal_parts_and_color_before_noun() -> None:
+    vocab = {"cat_ears", "fox_tail", "white_dress", "dress"}
+    table = {"ワンピース": ("dress",)}
+    assert [m.tag for m in translate("猫の耳", table, vocab)] == ["cat_ears"]
+    assert [m.tag for m in translate("狐のしっぽ", table, vocab)] == ["fox_tail"]
+    assert [m.tag for m in translate("白いワンピース", table, vocab)] == ["white_dress"]

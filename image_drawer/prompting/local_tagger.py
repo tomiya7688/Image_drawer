@@ -118,7 +118,9 @@ def _prepare(model: _LoadedModel, data: bytes) -> Any:
         resized = rgb.resize((model.side, model.side), Image.BILINEAR)
         array = np.asarray(resized, dtype=np.float32) / 255.0
         array = (array - 0.5) / 0.5
-        return np.ascontiguousarray(np.expand_dims(array.transpose(2, 0, 1), 0))  # DirectMLは非連続を嫌う
+        return np.ascontiguousarray(
+            np.expand_dims(array.transpose(2, 0, 1), 0)
+        )  # DirectMLは非連続を嫌う
     side = max(rgb.size)
     square = Image.new("RGB", (side, side), (255, 255, 255))
     square.paste(rgb, ((side - rgb.width) // 2, (side - rgb.height) // 2))

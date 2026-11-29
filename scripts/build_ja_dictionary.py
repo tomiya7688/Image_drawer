@@ -32,6 +32,18 @@ SUPPLEMENT: dict[str, list[str]] = {
     "笑顔": ["smile"], "制服": ["school_uniform"], "セーラー服": ["serafuku"],
     "猫耳": ["cat_ears"], "ネコミミ": ["cat_ears"], "眼鏡": ["glasses"], "メガネ": ["glasses"],
     "犬耳": ["dog_ears"], "うさ耳": ["rabbit_ears"], "兎耳": ["rabbit_ears"], "座る": ["sitting"],
+    "立っ": ["standing"], "立つ": ["standing"], "座っ": ["sitting"], "走っ": ["running"],
+    "走る": ["running"], "歩い": ["walking"], "歩く": ["walking"], "寝て": ["sleeping"],
+    "寝る": ["sleeping"], "飛ん": ["flying"], "飛ぶ": ["flying"], "跳ん": ["jumping"],
+    "持っ": ["holding"], "持つ": ["holding"], "食べ": ["eating"], "飲ん": ["drinking"],
+    "歌っ": ["singing"], "歌う": ["singing"], "踊っ": ["dancing"], "踊る": ["dancing"],
+    "読ん": ["reading"], "泳い": ["swimming"], "笑っ": ["smile"], "笑う": ["smile"],
+    "泣い": ["crying"], "泣く": ["crying"], "怒っ": ["angry"], "照れ": ["blush"],
+    "夜空": ["night_sky"], "星空": ["starry_sky"], "夜": ["night"], "朝": ["morning"],
+    "夕焼け": ["sunset"], "桜": ["cherry_blossoms"], "花": ["flower"], "海辺": ["beach"],
+    "海": ["ocean"], "街": ["city"], "雨": ["rain"], "雪": ["snow"], "傘": ["umbrella"],
+    "ワンピース": ["dress"], "ドレス": ["dress"], "スカート": ["skirt"], "リボン": ["ribbon"],
+    "ロング": ["long_hair"], "ショート": ["short_hair"], "傘をさ": ["holding_umbrella"],
     "メイド": ["maid"], "和服": ["japanese_clothes"], "着物": ["kimono"], "水着": ["swimsuit"],
 }  # fmt: skip
 
@@ -65,12 +77,46 @@ def build(jp_csv: Path, vocab_csvs: list[Path]) -> dict[str, list[str]]:
     return dict(sorted(table.items()))
 
 
+# {
+#   責務: [ build_aliases: tagdb-updaterの4列CSV(タグ,カテゴリ,投稿数,別名)から、語彙内タグの英語の別名表を作る ]
+#   引数: [ csv_path: danbooru-general.csv、vocab_csvs: selected_tags.csvの並び ]
+#   戻り値: [ table: 別名 -> タグ(空白形式の別名・下線形式のタグ) ]
+# }
+def build_aliases(csv_path: Path, vocab_csvs: list[Path]) -> dict[str, str]:
+    vocab: set[str] = set()
+    for path in vocab_csvs:
+        with path.open(encoding="utf-8", newline="") as handle:
+            vocab |= {row["name"] for row in csv.DictReader(handle)}
+    table: dict[str, str] = {}
+    with csv_path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.reader(handle):
+            if len(row) < 4 or not row[3].strip():
+                continue
+            tag = row[0].replace(" ", "_")
+            if tag in vocab:
+                for alias in row[3].split(","):
+                    if alias.strip() and alias.strip().replace(" ", "_") not in vocab:
+                        table[alias.strip()] = tag
+    return dict(sorted(table.items()))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jp", required=True)
     parser.add_argument("--vocab", nargs="+", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--aliases-csv", default="", help="danbooru-general.csv(4列)。指定すると英語の別名表も作る"
+    )
+    parser.add_argument("--aliases-out", default="")
     args = parser.parse_args()
+    if args.aliases_csv:
+        aliases = build_aliases(Path(args.aliases_csv), [Path(v) for v in args.vocab])
+        Path(args.aliases_out).write_text(
+            json.dumps(aliases, ensure_ascii=False, indent=0, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        print(f"英語の別名 {len(aliases)}件")
     table = build(Path(args.jp), [Path(v) for v in args.vocab])
     Path(args.out).write_text(
         json.dumps(table, ensure_ascii=False, indent=0, separators=(",", ":")), encoding="utf-8"
