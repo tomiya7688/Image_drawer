@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--modes", default="daily,weekly,monthly")
     ap.add_argument("--max", type=int, default=300, help="取得する最大枚数")
     ap.add_argument("--pages", type=int, default=10, help="モードごとの最大ページ数(1ページ50件)")
-    ap.add_argument("--delay", type=float, default=1.0, help="リクエスト間隔(秒)")
+    ap.add_argument("--delay", type=float, default=3.0, help="リクエスト間隔(秒)")
     args = ap.parse_args(argv)
 
     img_dir = args.out / "images"
