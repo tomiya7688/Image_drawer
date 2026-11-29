@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from image_drawer.training.mask_consensus import consensus
 from image_drawer.training.prompt_reward import color_shares_of
 
 QUERIES = {
@@ -24,6 +25,12 @@ QUERIES = {
     "eyes": "eyes.",
     "clothes": "clothes.",
     "skin": "face. skin.",
+}
+VARIANTS = {  # --consensus時に、要素ごとに試す問い合わせの言い換え
+    "hair": ["hair.", "head hair.", "hairstyle."],
+    "eyes": ["eyes.", "eye."],
+    "clothes": ["clothes.", "clothing. outfit."],
+    "skin": ["face. skin.", "face.", "skin."],
 }
 DETECTOR = "IDEA-Research/grounding-dino-base"
 SEGMENTER = "facebook/sam2.1-hiera-small"
@@ -48,6 +55,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--save-masks", action="store_true", help="要素ごとのマスクをnpzで保存する")
     parser.add_argument("--no-overlay", action="store_true", help="重ね合わせ画像を保存しない")
     parser.add_argument("--box-threshold", type=float, default=0.3)
+    parser.add_argument("--elements", default="", help="対象の要素をカンマ区切りで絞る(省略で全部)")
+    parser.add_argument(
+        "--consensus",
+        action="store_true",
+        help="言い換えの問い合わせとSAMの複数候補を多数決で合成し、自信度も保存する",
+    )
     args = parser.parse_args(argv)
 
     import torch
@@ -83,31 +96,53 @@ def main(argv: list[str] | None = None) -> int:
         image = Image.open(path).convert("RGB")
         image.thumbnail((1024, 1024))
         masks: dict[str, np.ndarray] = {}
-        for element, query in QUERIES.items():
-            inputs = det_proc(images=image, text=query, return_tensors="pt").to(device)
-            with torch.no_grad():
-                result = detector(**inputs)
-            found = det_proc.post_process_grounded_object_detection(
-                result, inputs.input_ids, threshold=args.box_threshold, text_threshold=0.25,
-                target_sizes=[image.size[::-1]],
-            )[0]  # fmt: skip
-            if len(found["boxes"]) == 0:
-                continue
-            boxes = [found["boxes"].cpu().tolist()]
-            seg_inputs = seg_proc(images=image, input_boxes=boxes, return_tensors="pt").to(device)
-            with torch.no_grad():
-                seg = segmenter(**seg_inputs, multimask_output=False)
-            mask = seg_proc.post_process_masks(seg.pred_masks.cpu(), seg_inputs["original_sizes"])[
-                0
-            ]
-            masks[element] = (
-                mask.numpy().any(axis=(0, 1)) if mask.ndim == 4 else mask.numpy().any(axis=0)
-            )
+        qualities: dict[str, float] = {}
         rgb = np.asarray(image, dtype=np.float64) / 255.0
+        for element, query in QUERIES.items():
+            if args.elements and element not in args.elements.split(","):
+                continue
+            queries = VARIANTS[element] if args.consensus else [query]
+            candidates: list[np.ndarray] = []
+            weights: list[float] = []
+            for text in queries:
+                inputs = det_proc(images=image, text=text, return_tensors="pt").to(device)
+                with torch.no_grad():
+                    result = detector(**inputs)
+                found = det_proc.post_process_grounded_object_detection(
+                    result, inputs.input_ids, threshold=args.box_threshold, text_threshold=0.25,
+                    target_sizes=[image.size[::-1]],
+                )[0]  # fmt: skip
+                if len(found["boxes"]) == 0:
+                    continue
+                boxes = [found["boxes"].cpu().tolist()]
+                score = float(found["scores"].mean())
+                seg_inputs = seg_proc(images=image, input_boxes=boxes, return_tensors="pt").to(
+                    device
+                )
+                for multi in (False, True) if args.consensus else (False,):
+                    with torch.no_grad():
+                        seg = segmenter(**seg_inputs, multimask_output=multi)
+                    mask = seg_proc.post_process_masks(
+                        seg.pred_masks.cpu(), seg_inputs["original_sizes"]
+                    )[0]
+                    array = mask.numpy()  # (枠数, 候補数, H, W)
+                    if multi:  # 枠ごとに予測IoUが最大の候補を選ぶ
+                        best = seg.iou_scores.cpu().numpy()[0].argmax(axis=-1)
+                        array = np.stack([array[i, j] for i, j in enumerate(best)])
+                    candidates.append(array.reshape(-1, *array.shape[-2:]).any(axis=0))
+                    weights.append(score)
+            if not candidates:
+                continue
+            if args.consensus:
+                merged, quality = consensus(candidates, rgb, weights)
+                masks[element], qualities[element] = merged, quality.score
+            else:
+                masks[element] = candidates[0]
         if args.save_masks:  # 色の分類を後から差し替えて評価し直せるよう、マスクを保存する
             np.savez_compressed(
                 out / f"{path.stem[:60]}.npz",
                 **{k: np.packbits(v) for k, v in masks.items()},
+                **{f"{k}__score": np.array(v) for k, v in qualities.items()},
                 shape=np.array(image.size),
             )
         if not args.no_overlay:
@@ -119,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "image": path.name,
                 "seconds": round(time.time() - started, 2),
+                "quality": {k: round(v, 3) for k, v in qualities.items()},
                 "area": {k: round(float(v.mean()), 4) for k, v in masks.items()},
                 "colors": {  # 領域内の色の面積割合(白と無彩色の多い領域でも読めるよう全色を残す)
                     k: {

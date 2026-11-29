@@ -240,6 +240,81 @@ def command_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+ADJACENT = {  # 見た目が連続していて、人でも境界が割れる色の組(許容判定に使う)
+    frozenset(pair)
+    for pair in (
+        ("blue", "cyan"), ("red", "pink"), ("black", "gray"), ("white", "gray"),
+        ("brown", "orange"), ("yellow", "orange"), ("pink", "purple"), ("blue", "purple"),
+        ("yellow", "brown"), ("green", "cyan"), ("red", "orange"), ("white", "yellow"),
+    )
+}  # fmt: skip
+
+
+# {
+#   責務: [ command_audit: 交差検証の確率から、top-1・top-2・隣接色を許す正解率・色ごとのAUCと、ラベル誤りの疑い(確信学習)を出す ]
+#   処理: [ 1: 重ね合わせの特徴を作る 2: 5分割で未学習の確率を得る 3: 各指標を計算 4: 自己確率が色ごとの閾値より低い画像を疑いとして保存 ]
+#   副作用: [ --flagged-outへ疑いの番号(JSON)を書く ]
+# }
+def command_audit(args: argparse.Namespace) -> int:
+    truth = json.loads(Path(args.truth).read_text(encoding="utf-8"))
+    rows = list(_samples(Path(args.masks), truth, args.element))
+    extras = [np.load(f) for f in (args.siglip, args.tagger, args.embed) if f]
+    tables = [dict(zip(map(str, d["names"]), d["probs"], strict=True)) for d in extras]
+    labels = [row[3] for row in rows]
+    feats = np.hstack(
+        [np.array([region_features(row[1]) for row in rows])]
+        + [np.array([t[row[0]] for row in rows]) for t in tables]
+    )
+    rng = np.random.default_rng(0)
+    fold = np.zeros(len(rows), dtype=int)
+    for color in set(labels):
+        idx = np.flatnonzero(np.array(labels) == color)
+        rng.shuffle(idx)
+        fold[idx] = np.arange(len(idx)) % args.folds
+    classes = tuple(sorted(set(labels)))
+    prob = np.zeros((len(rows), len(classes)))
+    for k in range(args.folds):
+        train, test = fold != k, fold == k
+        model = RegionColorEnsemble.fit(
+            feats[train], [labels[i] for i in np.flatnonzero(train)], l2=args.l2
+        )
+        assert model.classes == classes
+        prob[test] = model.predict_proba(feats[test])
+    y = np.array([classes.index(label) for label in labels])
+    top = prob.argsort(axis=1)[:, ::-1]
+    hit1 = top[:, 0] == y
+    hit2 = (top[:, :2] == y[:, None]).any(axis=1)
+    tolerant = hit1 | np.array(
+        [frozenset((classes[top[i, 0]], classes[y[i]])) in ADJACENT for i in range(len(y))]
+    )
+    aucs = []
+    for c in range(len(classes)):  # 色ごとの「その色か」の順位AUC
+        pos, neg = prob[y == c, c], prob[y != c, c]
+        aucs.append(
+            float(
+                (pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean()
+            )
+        )
+    print(f"top1 {hit1.mean():.3f}  top2 {hit2.mean():.3f}  隣接色を許す {tolerant.mean():.3f}")
+    print(
+        "色ごとAUC",
+        {c: round(a, 3) for c, a in zip(classes, aucs, strict=True)},
+        f"平均{np.mean(aucs):.3f}",
+    )
+    threshold = np.array([prob[y == c, c].mean() for c in range(len(classes))])
+    flagged = [
+        int(i)
+        for i in range(len(y))
+        if prob[i, y[i]] < threshold[y[i]] and not hit1[i] and prob[i].max() > 0.5
+    ]
+    print(
+        f"ラベル誤りの疑い(確信学習): {len(flagged)}/{len(y)}  疑いを除いたtop1 {hit1[[i for i in range(len(y)) if i not in set(flagged)]].mean():.3f}"
+    )
+    if args.flagged_out:
+        Path(args.flagged_out).write_text(json.dumps(flagged), encoding="utf-8")
+    return 0
+
+
 def _top_rgb(vector: np.ndarray) -> str:
     from image_drawer.training.prompt_reward import _NAMES
     from image_drawer.training.region_color import HUE_BINS
@@ -254,7 +329,7 @@ def _top_rgb(vector: np.ndarray) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("siglip", "tagger", "embed", "eval"):
+    for name in ("siglip", "tagger", "embed", "eval", "audit"):
         p = sub.add_parser(name)
         p.add_argument("--masks", required=True)
         p.add_argument("--truth", required=True)
@@ -264,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
             if name == "embed":
                 p.add_argument("--model", default="google/siglip2-so400m-patch14-384")
         else:
+            if name == "audit":
+                p.add_argument("--flagged-out", default="")
             p.add_argument("--siglip", default="")
             p.add_argument("--tagger", default="")
             p.add_argument("--embed", default="")
@@ -275,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         "tagger": command_tagger,
         "embed": command_embed,
         "eval": command_eval,
+        "audit": command_audit,
     }
     return handlers[args.command](args)
 
