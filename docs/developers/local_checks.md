@@ -38,3 +38,12 @@ python scripts/check_local.py
 CIも同じ入口を比較元SHA付きで呼びます。通常利用にフラグは不要です。配布ビルド、wheel導入、画像出力smokeはCIに残します。画像素材全件、GPU、実モデル、実GUI操作はこの入口で検証しません。
 
 origin/mainがなければfetchしてから再実行してください。チェック自体はネットワークに接続しません。pytestはルート内の.tmpへ実行ごとの専用一時フォルダを作り、終了時にその専用フォルダだけを片付けます。Git管理外のキャッシュが生じる場合があります。Windowsでsymlink権限や一時フォルダのアクセス権が不足した場合はFAILになり、成功扱いにはしません。既存の未コミット文書が容量制限を超えている場合も文書検査がFAILになります。
+
+## 作業開始時の同期（クラウドとローカル共通）
+
+作業開始時に、クラウドとローカルのGit状態を同じ手順で揃えます。`.claude/settings.json`のSessionStartフックが次の2つを順に実行します。
+
+- `.claude/hooks/session-start.sh`はクラウド専用です（`CLAUDE_CODE_REMOTE=true`のときだけ動きます）。tkinterの導入、Python 3.12のvenv作成、`pip install -e ".[dev]"`を行います。`pyproject.toml`とこのスクリプトのハッシュが変わらない限り何もしません。
+- `scripts/sync_start.py`はクラウドとローカルの両方で動きます。fetchしたうえで、未コミットの変更が無く追従だけで済む場合に限り、上流ブランチへ早送りします。分岐・未push・origin/mainとの遅れは表示だけです。reset・stash・強制push・ブランチ削除はしません。fetchに失敗しても作業は止めません。
+
+非公開データは、受け渡しリポジトリ`data_transfar`から別途受け取ります（[画像Dataset](image_dataset.md)）。フックは受け取りません。手動で同期するときは`python scripts/sync_start.py`を実行してください。
