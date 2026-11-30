@@ -75,3 +75,15 @@ def test_animal_parts_and_color_before_noun() -> None:
     assert [m.tag for m in translate("猫の耳", table, vocab)] == ["cat_ears"]
     assert [m.tag for m in translate("狐のしっぽ", table, vocab)] == ["fox_tail"]
     assert [m.tag for m in translate("白いワンピース", table, vocab)] == ["white_dress"]
+
+
+def test_length_word_between_color_and_hair() -> None:
+    vocab = VOCAB | {"long_hair", "short_hair", "cat_ears", "cat_tail", "rabbit_ears"}
+    assert _tags("銀色の長い髪", vocab) == ["silver_hair", "long_hair"]
+    assert _tags("短い髪", vocab) == ["short_hair"]
+
+
+def test_katakana_animal_and_bare_tail_follow_the_animal() -> None:
+    vocab = VOCAB | {"cat_ears", "cat_tail", "rabbit_ears"}
+    assert _tags("ウサギの耳", vocab) == ["rabbit_ears"]
+    assert _tags("猫耳と尻尾", vocab) == ["cat_ears", "cat_tail"]

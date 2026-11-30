@@ -55,6 +55,7 @@ def main() -> int:
     parser.add_argument(
         "--synonyms", default="", help="build_en_synonyms.pyの出力(索引の表層を増やす)"
     )
+    parser.add_argument("--gold", default="", help="正解データのJSON(省略で調整用の既定)")
     parser.add_argument("--report", default="", help="不一致の例をUTF-8で書き出すファイル")
     parser.add_argument("--show", action="store_true", help="例文ごとの出力も表示する")
     args = parser.parse_args()
@@ -79,7 +80,7 @@ def main() -> int:
             if cache:
                 index.save(cache)
         print(f"索引: {args.embedder} {time.time() - started:.0f}秒", flush=True)
-    gold = json.loads(GOLD.read_text(encoding="utf-8"))
+    gold = json.loads((Path(args.gold) if args.gold else GOLD).read_text(encoding="utf-8"))
     invalid = {t for _, tags in gold for t in tags if t not in vocab}
     if invalid:
         print("語彙にない正解タグ(評価から除く):", sorted(invalid))

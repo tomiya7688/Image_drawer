@@ -140,3 +140,11 @@ def test_factory_builds_resolver_from_bundled_data(tmp_path) -> None:
     resolver = build_resolver([csv_path])
     tags = {r.tag for r in resolver.resolve("青い髪のツインテールの少女、眼鏡")}
     assert tags == {"blue_hair", "twintails", "1girl", "glasses"}
+
+
+def test_count_words_and_inflections_resolve_to_base_tags() -> None:
+    resolver = TagResolver({"2girls", "smile", "crying", "glasses"}, ja_dictionary={})
+    assert [r.tag for r in resolver.resolve("two girls")] == ["2girls"]
+    assert [r.tag for r in resolver.resolve("smiling")] == ["smile"]
+    assert [r.tag for r in resolver.resolve("cryings")] == ["crying"]
+    assert [r.tag for r in resolver.resolve("dog")] == []  # 語彙にない語は作らない

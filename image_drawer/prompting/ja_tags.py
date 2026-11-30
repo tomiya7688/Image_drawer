@@ -41,19 +41,26 @@ FIXED: dict[str, tuple[str, ...]] = {
 # 動物 -> 英語。「猫耳」「猫の耳」「狐のしっぽ」を cat_ears / fox_tail へ組み立てる
 ANIMALS: dict[str, str] = {
     "猫": "cat", "犬": "dog", "狐": "fox", "きつね": "fox", "兎": "rabbit", "うさぎ": "rabbit",
-    "うさ": "rabbit", "狼": "wolf", "熊": "bear", "牛": "cow", "馬": "horse", "鳥": "bird",
+    "うさ": "rabbit",
+    "ネコ": "cat", "イヌ": "dog", "キツネ": "fox", "ウサギ": "rabbit", "オオカミ": "wolf",
+    "クマ": "bear", "ウシ": "cow", "ウマ": "horse", "ウサ": "rabbit", "狼": "wolf", "熊": "bear", "牛": "cow", "馬": "horse", "鳥": "bird",
 }  # fmt: skip
 _ANIMAL_PART = re.compile(
     "("
     + "|".join(map(re.escape, sorted(ANIMALS, key=len, reverse=True)))
     + ")(?:の)?(耳|みみ|ミミ|尻尾|しっぽ|シッポ)"
 )
+_BARE_TAIL = re.compile("尻尾|しっぽ|シッポ")
 _COLOR_RE = "|".join(sorted(map(re.escape, COLORS), key=len, reverse=True))
 _ATTR_RE = "|".join(
     sorted((re.escape(w) for ws in ATTRIBUTES.values() for w in ws), key=len, reverse=True)
 )
 # 「青い髪」「青色の髪」「青髪」「水色の瞳」
-_COMPOSE = re.compile(rf"({_COLOR_RE})(?:い|色の|色|の)?({_ATTR_RE})")
+_LENGTH = {"長い": "long", "短い": "short", "ロング": "long", "ショート": "short"}
+_LENGTH_RE = "|".join(_LENGTH)
+# 長さの語が色と髪の間に入る形(「銀色の長い髪」)も同じ組み立てにする
+_COMPOSE = re.compile(rf"({_COLOR_RE})(?:い|色の|色|の)?(?:({_LENGTH_RE})(?:の)?)?({_ATTR_RE})")
+_LENGTH_HAIR = re.compile(rf"({_LENGTH_RE})(?:の)?(?:髪の毛|髪|ヘア)")
 _COLOR_BEFORE = re.compile(rf"({_COLOR_RE})(?:い|色の|色|の)?$")
 _ATTR_OF = {w: name for name, ws in ATTRIBUTES.items() for w in ws}
 
@@ -150,15 +157,30 @@ def translate(
         return True
 
     for match in _COMPOSE.finditer(sentence):
-        color, attr = match.group(1), _ATTR_OF[match.group(2)]
+        color, attr = match.group(1), _ATTR_OF[match.group(3)]
         tag = _pick(tuple(f"{c}_{attr}" for c in COLORS[color]), vocab)
         if tag and claim(match.start(), match.end()):
             found.append((match.start(), TagMatch(tag, "compose", match.group(0), 0.95)))
+            if match.group(2) and attr == "hair":  # 長さも別のタグとして足す
+                length = _pick((f"{_LENGTH[match.group(2)]}_hair",), vocab)
+                if length:
+                    found.append((match.start(), TagMatch(length, "compose", match.group(2), 0.9)))
+    for match in _LENGTH_HAIR.finditer(sentence):
+        length = _pick((f"{_LENGTH[match.group(1)]}_hair",), vocab)
+        if length and claim(match.start(), match.end()):
+            found.append((match.start(), TagMatch(length, "compose", match.group(0), 0.9)))
+    last_animal = ""
     for match in _ANIMAL_PART.finditer(sentence):
         part = "ears" if match.group(2) in ("耳", "みみ", "ミミ") else "tail"
         tag = _pick((f"{ANIMALS[match.group(1)]}_{part}",), vocab)
         if tag and claim(match.start(), match.end()):
+            last_animal = ANIMALS[match.group(1)]
             found.append((match.start(), TagMatch(tag, "compose", match.group(0), 0.95)))
+    if last_animal:  # 「猫耳と尻尾」: 動物の語がない尻尾は、直前の動物のものとする
+        for match in _BARE_TAIL.finditer(sentence):
+            tag = _pick((f"{last_animal}_tail",), vocab)
+            if tag and claim(match.start(), match.end()):
+                found.append((match.start(), TagMatch(tag, "compose", match.group(0), 0.85)))
     for word, tags in FIXED.items():
         for match in re.finditer(re.escape(word), sentence):
             tag = _pick(tags, vocab)

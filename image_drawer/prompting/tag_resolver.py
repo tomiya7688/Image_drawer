@@ -38,6 +38,42 @@ STRUCTURE_ALIASES = {
     "boy": "1boy",
     "man": "1boy",
 }
+_NUMBERS = {
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+}
+_COUNT_RE = re.compile(r"^(" + "|".join(_NUMBERS) + r") (girls|boys)$")
+
+
+# {
+#   責務: [ _stems: 1語の英語の活用形から、原形の候補を作る(smiling -> smile / smil、runs -> run) ]
+#   引数: [ key: 正規化済みの語句 ]
+#   戻り値: [ stems: 原形の候補(複数語・短すぎる語は空) ]
+# }
+def _stems(key: str) -> list[str]:
+    if " " in key or len(key) < 5:
+        return []
+    out: list[str] = []
+    if key.endswith("ing"):
+        base = key[:-3]
+        out += [base + "e", base]
+        if len(base) > 2 and base[-1] == base[-2]:
+            out.append(base[:-1])
+    elif key.endswith("ed"):
+        out += [key[:-1], key[:-2]]
+    elif key.endswith("s") and not key.endswith("ss"):
+        out.append(key[:-1])
+    return out
+
+
 _STOP_EN = {
     "a",
     "an",
@@ -133,6 +169,14 @@ class TagResolver:
             return Resolution(self._by_key[key], "vocab", 1.0, phrase)
         if key in self._alias:
             return Resolution(self._alias[key], "alias", 0.95, phrase)
+        counted = _COUNT_RE.match(key)
+        if counted:  # 「two girls」->2girls
+            tag = f"{_NUMBERS[counted.group(1)]}{counted.group(2)}"
+            if tag in self._vocab:
+                return Resolution(tag, "compose", 0.95, phrase)
+        for stem in _stems(key):  # 活用形(smiling, smiles)を原形で照合する
+            if stem in self._by_key:
+                return Resolution(self._by_key[stem], "lemma", 0.9, phrase)
         return None
 
     def _semantic(self, phrase: str) -> Resolution | None:

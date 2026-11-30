@@ -21,6 +21,9 @@ COLOR_ONLY = {
     "白い", "黒い", "ピンク", "ブラウン", "グレー", "オレンジ", "水色", "だいだい色", "アクア色",
 }  # fmt: skip
 
+# 訳表の誤訳・雑音(動詞の「着る」が dressing になるなど)。辞書に入れない
+BLOCKED = {"着る", "木の下"}
+
 # 訳表にない・曖昧な構造語の補足(日本語 -> タグ。先頭が優先)
 SUPPLEMENT: dict[str, list[str]] = {
     "少女": ["1girl"], "女の子": ["1girl"], "女性": ["1girl"], "少年": ["1boy"], "男の子": ["1boy"],
@@ -44,7 +47,8 @@ SUPPLEMENT: dict[str, list[str]] = {
     "海": ["ocean"], "街": ["city"], "雨": ["rain"], "雪": ["snow"], "傘": ["umbrella"],
     "ワンピース": ["dress"], "ドレス": ["dress"], "スカート": ["skirt"], "リボン": ["ribbon"],
     "ロング": ["long_hair"], "ショート": ["short_hair"], "傘をさ": ["holding_umbrella"],
-    "メイド": ["maid"], "和服": ["japanese_clothes"], "着物": ["kimono"], "水着": ["swimsuit"],
+    "メイド服": ["maid"], "浴衣": ["yukata"], "花束": ["bouquet"], "眠っ": ["sleeping"],
+    "眠る": ["sleeping"], "読む": ["reading"], "メイド": ["maid"], "和服": ["japanese_clothes"], "着物": ["kimono"], "水着": ["swimsuit"],
 }  # fmt: skip
 
 
@@ -66,7 +70,13 @@ def build(jp_csv: Path, vocab_csvs: list[Path]) -> dict[str, list[str]]:
             if len(row) != 2:
                 continue
             tag, ja = row[0].replace(" ", "_"), unicodedata.normalize("NFKC", row[1]).strip()
-            if tag in counts and ja and not tag.endswith("_theme") and ja not in COLOR_ONLY:
+            if (
+                tag in counts
+                and ja
+                and not tag.endswith("_theme")
+                and ja not in COLOR_ONLY
+                and ja not in BLOCKED
+            ):
                 table.setdefault(ja, []).append(tag)
     for ja, tags in table.items():
         table[ja] = sorted(set(tags), key=lambda t: -counts[t])

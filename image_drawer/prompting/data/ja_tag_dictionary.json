@@ -10858,6 +10858,7 @@
 "maid_bikini"
 ],
 "メイド服":[
+"maid",
 "enmaided"
 ],
 "メイド男子":[
@@ -17313,9 +17314,6 @@
 "木に座っています":[
 "sitting_in_tree"
 ],
-"木の下":[
-"under_tree"
-],
 "木の棒":[
 "stick"
 ],
@@ -18425,6 +18423,9 @@
 ],
 "浮島":[
 "floating_island"
+],
+"浴衣":[
+"yukata"
 ],
 "浴衣ウマ娘":[
 "yukata"
@@ -20087,6 +20088,12 @@
 "眠い":[
 "sleepy"
 ],
+"眠っ":[
+"sleeping"
+],
+"眠る":[
+"sleeping"
+],
 "眨眼(动画)":[
 "blinking"
 ],
@@ -20134,9 +20141,6 @@
 ],
 "着ぐるみ":[
 "kigurumi"
-],
-"着る":[
-"dressing"
 ],
 "着ザー":[
 "cum_in_clothes"
@@ -22553,6 +22557,9 @@
 "花札":[
 "hanafuda"
 ],
+"花束":[
+"bouquet"
+],
 "花束を保持します":[
 "holding_bouquet"
 ],
@@ -23600,6 +23607,9 @@
 ],
 "語尾にハート":[
 "spoken_heart"
+],
+"読む":[
+"reading"
 ],
 "読ん":[
 "reading"
