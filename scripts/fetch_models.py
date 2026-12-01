@@ -21,6 +21,10 @@ MODELS = {
         "SmilingWolf/wd-vit-large-tagger-v3",
         ["model.onnx", "selected_tags.csv"],
     ),
+    "corrupt/caformer_s36_v0_focal": (
+        "deepghs/ai_image_corrupted",
+        ["caformer_s36_v0_focal/model.onnx", "caformer_s36_v0_focal/meta.json"],
+    ),
     "taggers/pixai-v0.9": (
         "deepghs/pixai-tagger-v0.9-onnx",
         ["model.onnx", "selected_tags.csv"],
@@ -48,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     for key in args.only or MODELS:
         repo, files = MODELS[key]
         for name in files:
-            dest = args.root / key / name
+            dest = args.root / key / Path(name).name
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists() and dest.stat().st_size:
                 print(f"skip {dest}")
