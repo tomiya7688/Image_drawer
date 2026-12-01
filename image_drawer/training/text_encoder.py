@@ -137,9 +137,58 @@ class ColorKeywordTextEncoder:
         return (vector / float(np.linalg.norm(vector))).astype(np.float32)
 
 
+# {
+#   責務: [ _e5_encoder: e5(ONNX)のencoderを遅延importで作る(onnxruntimeが無い環境でも他は使える) ]
+# }
+def _e5_encoder() -> TextEncoder:
+    from image_drawer.training.text_encoder_onnx import E5OnnxTextEncoder
+
+    return E5OnnxTextEncoder()
+
+
+# {
+#   責務: [ _multi_encoder: e5(中心化)と、色語+ハッシュのencoderを連結した複数encoderを作る ]
+# }
+def _multi_encoder() -> TextEncoder:
+    from image_drawer.training.text_encoder_onnx import CompositeTextEncoder
+
+    return CompositeTextEncoder(
+        [(_e5_encoder(), 1.0), (ColorKeywordTextEncoder(), 1.0)], "multi-e5-color-v1"
+    )
+
+
+# {
+#   責務: [ _lexicon_encoder: 属性辞書のencoderを遅延importで作る ]
+# }
+def _lexicon_encoder() -> TextEncoder:
+    from image_drawer.training.text_encoder_lexicon import AttributeLexiconEncoder
+
+    return AttributeLexiconEncoder()
+
+
+# {
+#   責務: [ _multi_lexicon_encoder: e5(中心化)・属性辞書・ハッシュn-gramを連結した複数encoderを作る ]
+# }
+def _multi_lexicon_encoder() -> TextEncoder:
+    from image_drawer.training.text_encoder_onnx import CompositeTextEncoder
+
+    return CompositeTextEncoder(
+        [
+            (_e5_encoder(), 1.0),
+            (_lexicon_encoder(), 1.0),
+            (HashedNgramTextEncoder(), 0.3),
+        ],
+        "multi-e5-lexicon-v1",
+    )
+
+
 _ENCODER_FACTORIES: dict[str, Callable[[], TextEncoder]] = {
     "hashed-ngram-v1": HashedNgramTextEncoder,
     "color-keyword-v1": ColorKeywordTextEncoder,
+    "e5-small-onnx-v1": _e5_encoder,
+    "multi-e5-color-v1": _multi_encoder,
+    "attribute-lexicon-v1": _lexicon_encoder,
+    "multi-e5-lexicon-v1": _multi_lexicon_encoder,
 }
 
 

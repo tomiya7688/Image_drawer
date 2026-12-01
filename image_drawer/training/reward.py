@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from image_drawer.dataset import RewardTarget
 from image_drawer.training.config import REWARD_COMPONENTS, RewardConfig
+from image_drawer.training.prompt_reward import color_adherence
 from image_drawer.training.reward_features import (
     REWARD_IMPL_VERSION,
     composite_over_white,
@@ -217,9 +218,12 @@ class RewardEvaluator:
                 kind: BreakdownKind = "boundary"
                 bonus = 0.0
                 text_match = 0.0
+                text_attr = 0.0
                 if new_stage == "finish" and trial.end_reason == "finish":
                     final_quality = self.final_quality(rgb, target)
                     kind, bonus = "final", self.config.final_bonus_scale * final_quality
+                    # promptが名指しした色の有無(目標画像を使わない)
+                    text_attr = color_adherence(rgb, training_prompt)
                     if contrast_targets:
                         # 別promptの目標との類似度の平均を引き、promptに固有な部分だけを残す
                         others = [self.final_quality(rgb, other) for other in contrast_targets]
@@ -235,6 +239,7 @@ class RewardEvaluator:
                         action_cost=-cost,
                         final_bonus=bonus,
                         text_match=text_match,
+                        text_attr=text_attr,
                         shape=new_level.shape,
                     )  # fmt: skip
                 )

@@ -27,6 +27,7 @@ REWARD_COMPONENTS: tuple[str, ...] = (
     "color",
     "perceptual",
     "text_match",
+    "text_attr",
     "progress",
     "action_cost",
     "final_bonus",
@@ -35,7 +36,9 @@ REWARD_COMPONENTS: tuple[str, ...] = (
 
 # 記録・評価だけに使い、更新には使わない成分(重み0)。outline/color/perceptualは
 # progress(potentialの差)を特徴群で分解した記録で、学習はprogressで行う(二重計上しない)。
-_RECORD_ONLY_COMPONENTS = frozenset({"shape", "outline", "color", "perceptual", "text_match"})
+_RECORD_ONLY_COMPONENTS = frozenset(
+    {"shape", "outline", "color", "perceptual", "text_match", "text_attr"}
+)
 
 
 # {
@@ -183,6 +186,8 @@ class TrainConfig:
     summary_side: int = 8
     # 0なら線形(従来)。1以上なら特徴からtanhの隠れ層(この幅)を作り、特徴と連結して各headへ渡す。
     policy_hidden: int = 0
+    # text_conditionの倍率。1なら従来。単位ベクトルのtextは各画素特徴より小さく、方策がpromptを使わない対策(12.13)
+    text_gain: float = 1.0
     reward: RewardConfig = field(default_factory=RewardConfig)
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
 
@@ -202,6 +207,9 @@ class TrainConfig:
                 raise ValueError(f"{name}は1以上の整数にしてください")
         if not isinstance(self.policy_hidden, int) or self.policy_hidden < 0:
             raise ValueError("policy_hiddenは0以上の整数にしてください")
+        _require_finite("text_gain", self.text_gain)
+        if self.text_gain <= 0:
+            raise ValueError("text_gainは正の数にしてください")
         if self.stroke_samples < 2:
             raise ValueError("stroke_samplesは2以上にしてください")
         # 型・範囲の検証はStrokeShapeが行う(整数でない値は上のループで拒否済み)。
@@ -250,9 +258,14 @@ class TrainConfig:
         data["stroke_lengths"] = list(self.stroke_lengths)
         if not self.policy_hidden:
             del data["policy_hidden"]  # 線形は従来のconfig_hashを保つ
+        if self.text_gain == 1.0:
+            del data["text_gain"]  # 既定なら従来のconfig_hashを保つ
         data["curriculum"]["stage_counts"] = list(self.curriculum.stage_counts)
         data["curriculum"]["iterations_per_stage"] = list(self.curriculum.iterations_per_stage)
-        data["reward"]["training_weights"] = dict(self.reward.training_weights)
+        weights = dict(self.reward.training_weights)
+        if weights.get("text_attr") == 0.0:
+            del weights["text_attr"]  # 後から足した記録専用成分は、0なら従来のconfig_hashを保つ
+        data["reward"]["training_weights"] = weights
         return data
 
     # {
@@ -264,7 +277,14 @@ class TrainConfig:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TrainConfig:
         values = dict(data)
-        reward = RewardConfig(**dict(values.pop("reward", {})))
+        reward_raw = dict(values.pop("reward", {}))
+        if "training_weights" in reward_raw:
+            # 後から足した記録専用成分(text_attr)が無い旧configは、0(記録のみ)で補う
+            reward_raw["training_weights"] = {
+                "text_attr": 0.0,
+                **dict(reward_raw["training_weights"]),
+            }
+        reward = RewardConfig(**reward_raw)
         curriculum_raw = dict(values.pop("curriculum", {}))
         if "stroke_lengths" in values:
             values["stroke_lengths"] = tuple(values["stroke_lengths"])
