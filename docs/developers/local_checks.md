@@ -49,3 +49,5 @@ origin/mainがなければfetchしてから再実行してください。チェ�
 非公開データは、受け渡しリポジトリ`data_transfar`から別途受け取ります（[画像Dataset](image_dataset.md)）。フックは受け取りません。手動で同期するときは`python scripts/sync_start.py`を実行してください。
 
 公開モデル（e5・WD ViT-large v3・PixAI v0.9、合計約2.5GB）は起動が遅くなるためフックでは取得しません。必要なときに`python scripts/fetch_models.py`を実行してください。取得済みのファイルは再取得せず、`models/`はGit管理外です。
+
+報酬の`text_align`・審査員・参照画像の生成は、重い依存を使うため、任意の依存に分けています。`pip install -e ".[perceptual]"`（`text_align`）、`".[judges]"`（審査員）、`".[reference]"`（参照画像の生成）で導入します。フックでは導入しません。

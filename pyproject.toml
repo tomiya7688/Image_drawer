@@ -18,6 +18,9 @@ tagger = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "Pillow>=12.3.0,<13"]
 tagger-gpu = ["numpy>=1.26,<3", "onnxruntime-directml>=1.18,<2", "Pillow>=12.3.0,<13"]
 text-encoder = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "tokenizers>=0.19,<1"]
 openclip = ["open-clip-torch>=3.3,<4", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
+perceptual = ["numpy>=1.26,<3", "torch>=2.4", "transformers>=4.50", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
+judges = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "torch>=2.4", "transformers>=4.50", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
+reference = ["torch>=2.4", "transformers>=4.50", "diffusers>=0.30", "accelerate>=0.30", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
 dev = [
   "ruff==0.15.22",
   "build>=1.2",
