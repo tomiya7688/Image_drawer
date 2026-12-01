@@ -127,7 +127,7 @@ def summarize_stages(episode: DrawingEpisode) -> dict[str, dict[str, Any]]:
 #     1: 要求とPolicyのcanvasを検査 2: Engine・Controllerを作る
 #     3: 閉じるまで next_action -> propose を繰り返す 4: 閉じた理由でcomplete/draftを決める
 #   ]
-#   引数: [ cancel: セットされたら次の提案前に止めてdraft(cancelled)にする, on_progress: 提案ごとの通知 ]
+#   引数: [ cancel: セットされたら次の提案前に止めてdraft(cancelled)にする, on_progress: 提案ごとの通知, prompt_transform: 方策へ渡す文字列への変換(文章->学習と同じタグ列)。Episodeには原文を残す ]
 #   エラー: [ DrawRequestError, UnknownPolicyError: 実行不能（保存するものは無い） ]
 # }
 def generate_episode(
@@ -136,6 +136,7 @@ def generate_episode(
     *,
     cancel: Event | None = None,
     on_progress: ProgressCallback | None = None,
+    prompt_transform: Callable[[str], str] | None = None,
 ) -> DrawOutcome:
     request.validate()
     loaded = policies.resolve(request.policy)
@@ -153,7 +154,8 @@ def generate_episode(
 
     reason: str | None = None
     try:
-        session = loaded.open_session(request.prompt, request.seed)
+        policy_prompt = prompt_transform(request.prompt) if prompt_transform else request.prompt
+        session = loaded.open_session(policy_prompt, request.seed)
     except Exception:
         reason, session = "policy_error", None
     while reason is None and session is not None and not controller.closed:
