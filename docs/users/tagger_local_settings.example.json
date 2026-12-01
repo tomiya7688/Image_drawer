@@ -1,0 +1,11 @@
+{
+  "schema_version": "idraw-preprocessor-registry/v1",
+  "providers": [
+    {"id": "wd", "kind": "tagger", "adapter": "local_onnx_tagger", "model_id": "SmilingWolf/wd-vit-large-tagger-v3", "family": "wd-vit-large-v3", "threshold": 0.35},
+    {"id": "pixai", "kind": "tagger", "adapter": "local_onnx_tagger", "model_id": "deepghs/pixai-tagger-v0.9-onnx", "family": "pixai-v0.9", "threshold": 0.35}
+  ],
+  "tag_chain": ["wd", "pixai"],
+  "tag_merge": true,
+  "tag_normalizer": {"min_confidence": 0.35, "character_confidence": 0.85},
+  "tag_formatter": {"include_style": true, "include_copyright": false, "include_rating": false, "include_meta": false, "exclude_quality_fillers": true}
+}

@@ -22,6 +22,7 @@ from .core import (
 )
 from .joycaption import JoyCaptionVisionProvider
 from .openai_compatible import OpenAICompatibleVisionProvider
+from .local_tagger import LocalOnnxTagProvider
 from .tagger_http import HTTPTagProvider
 from .tagging import (
     PreparedTags,
@@ -126,6 +127,7 @@ class PreprocessorRegistry:
         self.formatters: dict[str, TagFormatter] = {"default": TagFormatter()}
         self.prompt_formatters: dict[str, PromptFormatter] = {}
         self.caption_chain: tuple[str, ...] = ()
+        self.tag_merge = False  # Trueなら全Taggerを合算する(既定は順番に試して最初の成功を使う)
         self.tag_chain: tuple[str, ...] = ()
         self.verifier_id: str | None = None
         self.normalizer_id = "default"
@@ -136,6 +138,7 @@ class PreprocessorRegistry:
         self.register_adapter("openai_compatible", "caption", self._vision_adapter)
         self.register_adapter("joycaption", "caption", self._joycaption_adapter)
         self.register_adapter("tagger_http", "tagger", self._tagger_adapter)
+        self.register_adapter("local_onnx_tagger", "tagger", self._local_tagger_adapter)
 
     @staticmethod
     def _ensure_new(target: dict, name: str) -> None:
@@ -204,6 +207,18 @@ class PreprocessorRegistry:
         if entry.get("json_mode", False) is not False:
             raise ValueError("JoyCaptionはjson_mode=falseで登録してください")
         return JoyCaptionVisionProvider(PreprocessorRegistry._vision_adapter(entry))
+
+    @staticmethod
+    def _local_tagger_adapter(entry: dict) -> LocalOnnxTagProvider:
+        return LocalOnnxTagProvider(
+            provider_id=entry["id"],
+            model_id=entry["model_id"],
+            family=entry["family"],
+            model_dir=entry.get("model_dir", ""),
+            threshold=entry.get("threshold", 0.35),
+            character_threshold=entry.get("character_threshold", 0.85),
+            device=entry.get("device", "auto"),
+        )
 
     @staticmethod
     def _tagger_adapter(entry: dict) -> HTTPTagProvider:
@@ -330,6 +345,10 @@ class PreprocessorRegistry:
             else:
                 self.register_verifier(entry["id"], provider)
 
+        tag_merge = settings.get("tag_merge", False)
+        if not isinstance(tag_merge, bool):
+            raise ValueError("tag_mergeはtrue/false")
+        self.tag_merge = tag_merge
         normalizer = settings.get("tag_normalizer", {})
         if not isinstance(normalizer, dict):
             raise ValueError("tag_normalizer設定が不正")
@@ -392,8 +411,9 @@ class PreprocessorRegistry:
             (caption_chain, self.caption_models, "caption"),
             (tag_chain, self.tag_models, "tagger"),
         ):
-            if not chain or len(chain) > 256 or len(set(chain)) != len(chain):
-                raise ValueError(f"{label} chainは1〜256件の重複なしの順序付きID")
+            # 片側だけ使う設定を許す(空はその側を使わない)。両方空の設定は登録側が拒否する
+            if len(chain) > 256 or len(set(chain)) != len(chain):
+                raise ValueError(f"{label} chainは256件までの重複なしの順序付きID")
             if any(name not in available for name in chain):
                 raise ValueError(f"{label} chainに未登録のモデルが含まれる")
         if verifier_id is not None and verifier_id not in self.verifiers:
@@ -452,6 +472,7 @@ class PreprocessorRegistry:
             [self.tag_models[name] for name in self.tag_chain],
             normalizer=self.normalizers[self.normalizer_id],
             formatter=self.formatters[self.formatter_id],
+            merge=self.tag_merge,
         )
 
     def build(self) -> ImageTrainingPreprocessor:

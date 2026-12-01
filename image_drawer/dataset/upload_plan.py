@@ -45,7 +45,7 @@ def plan_upload(
     images = total = 0
     errors: list[str] = []
     seen: set[str] = set()
-    version = prompt_builder_version(captioner)
+    version = prompt_builder_version(captioner, tagger)
     for path in _files(source_dir) if destinations else []:
         try:
             sha256 = hash_file(path)

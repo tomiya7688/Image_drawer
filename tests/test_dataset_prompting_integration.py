@@ -76,7 +76,7 @@ def test_baseline_extractors_still_use_prompt_builder_v1(tmp_path):
     for image in manifest.images:
         assert image.prompt_builder_version == "prompt-builder-v1"
         assert image.caption_variants == {} and image.extraction_trace == {}
-        assert "（" in image.training_prompt
+        assert image.training_prompt.startswith(image.caption)  # 重複するタグは足さない
 
 
 def test_iter_samples_default_contract_is_unchanged(tmp_path):

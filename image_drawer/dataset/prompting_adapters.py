@@ -21,7 +21,22 @@ from image_drawer.prompting.tagging import TaggingPipeline, TagExtractionResult,
 
 ADAPTER_VERSION = "prompting-adapter-v1"
 DEFAULT_PROMPT_CATEGORIES = frozenset(
-    {"general", "clothes", "pose", "expression", "background", "situation"}
+    {
+        "general",
+        "person",
+        "hair",
+        "face",
+        "body",
+        "clothes",
+        "expression",
+        "pose",
+        "composition",
+        "camera",
+        "building",
+        "background",
+        "situation",
+        "style",
+    }
 )
 
 
@@ -144,6 +159,8 @@ class PromptingCaptionExtractor(EgressMixin):
 #   ]
 # }
 class PromptingTagExtractor(EgressMixin):
+    categorized_tags = True  # タグに区分がある。PromptBuilder v3が区分ごとに並べる
+
     # {
     #   責務: [__init__: Pipelineと識別情報から、キャッシュ鍵に反応するExtractorInfoを組み立てる]
     #   引数: [

@@ -24,10 +24,10 @@ def feature_dim(text_dim: int, summary_side: int) -> int:
 
 
 # {
-#   責務: [ build_features: 観測を連結した特徴ベクトル(float64)にする ]
+#   責務: [ build_features: 観測を連結した特徴ベクトル(float64)にする。text_gainはtext条件の倍率 ]
 #   エラー: [ ValueError: 未知の工程 ]
 # }
-def build_features(observation: Observation) -> NDArray[np.float64]:
+def build_features(observation: Observation, text_gain: float = 1.0) -> NDArray[np.float64]:
     if observation.stage_id not in STAGE_IDS:
         raise ValueError(f"未知のstage_id: {observation.stage_id}")
     stage = np.zeros(len(STAGE_IDS))
@@ -50,7 +50,7 @@ def build_features(observation: Observation) -> NDArray[np.float64]:
     accepted_ratio = float(np.mean([brief.accepted for brief in tail])) if tail else 0.0
     return np.concatenate(
         [
-            observation.text_condition.astype(np.float64),
+            observation.text_condition.astype(np.float64) * text_gain,
             stage,
             observation.canvas_summary.astype(np.float64).ravel(),
             tool_vector,

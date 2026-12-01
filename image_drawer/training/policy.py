@@ -239,7 +239,7 @@ class ParametricPolicy:
     #   処理: [ 1: 特徴化 2: 種別をマスク付きsoftmaxでサンプル 3: 種別が使うheadだけサンプル 4: 変換 ]
     # }
     def act(self, observation: Observation, rng: np.random.Generator) -> PolicyDecision:
-        features = build_features(observation)
+        features = build_features(observation, self.config.text_gain)
         inputs, _hidden = self._expand(features)
         shape = self.config.stroke_shape
         kinds, layers = kind_mask(observation, shape), layer_mask(observation)
@@ -391,7 +391,7 @@ class RandomLegalPolicy:
         }
         fields = pick.get(kind, lambda: {})()
         choice = ActionChoice(kind_index, **fields)  # type: ignore[arg-type]
-        features = build_features(observation)
+        features = build_features(observation, self.config.text_gain)
         sample = PolicySample(features, observation.stage_id, kinds, layers, choice, prev_end)
         action = decode_action(
             choice,
