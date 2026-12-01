@@ -117,6 +117,44 @@ def over_rgba(
 #   ]
 # }
 def composite_on_white(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    # NumPyは呼ばれた時に初めて読む(stageパッケージのimport時にはnumpyを読み込まない契約を守る)。無ければ純Python
+    try:
+        import numpy  # noqa: F401
+    except ImportError:  # pragma: no cover
+        return _composite_on_white_python(buffers, width, height)
+    return _composite_on_white_numpy(buffers, width, height)
+
+
+# {
+#   責務: [ _composite_on_white_numpy: composite_on_whiteと同じ整数式をNumPyで一括計算する(結果はバイト単位で同一) ]
+#   処理: [ 1: 白で初期化 2: レイヤーごとにalpha>0の画素だけ、over_rgbaと同じ式を整数配列で適用 ]
+#   引数: [ buffers: 下から上の画素バッファ, width: 幅, height: 高さ ]
+#   戻り値: [ rgba: 行優先のRGBAバイト列 ]
+#   補足: [ 中間値は最大でも約6.6e7でint64に収まる。画素ごとのPython処理(学習ロールアウトの約半分を占めた)を置き換える ]
+# }
+def _composite_on_white_numpy(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    import numpy as _np
+
+    out = _np.full((width * height, 4), 255, dtype=_np.int64)
+    for buffer in buffers:
+        src = _np.frombuffer(bytes(buffer.data), dtype=_np.uint8).reshape(-1, 4).astype(_np.int64)
+        live = src[:, 3] != 0
+        if not live.any():
+            continue
+        s = src[live]
+        d = out[live]
+        sa, da = s[:, 3], d[:, 3]
+        denominator = 255 * sa + da * (255 - sa)  # live画素ではsa>0なので0にならない
+        colors = (
+            2 * (s[:, :3] * sa[:, None] * 255 + d[:, :3] * (da * (255 - sa))[:, None])
+            + denominator[:, None]
+        ) // (2 * denominator[:, None])
+        alpha = (2 * denominator + 255) // (2 * 255)
+        out[live] = _np.concatenate([colors, alpha[:, None]], axis=1)
+    return out.astype(_np.uint8).tobytes()
+
+
+def _composite_on_white_python(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
     output = bytearray(b"\xff" * (width * height * 4))
     for buffer in buffers:
         source = buffer.data
