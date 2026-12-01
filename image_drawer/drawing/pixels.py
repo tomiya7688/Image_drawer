@@ -4,6 +4,20 @@ from __future__ import annotations
 
 from .validation import round_half_up
 
+_NUMPY: list = []  # 初回の合成時にnumpyを入れる。stageのimport時に画像系を読まないための遅延
+
+
+# {"責務": "numpyを必要になるまで読み込まない形で返す", "戻り値": "numpyモジュール。無ければNone", "補足": "stage層のimport時にnumpyへ到達しない隔離テストを守る"}
+def _numpy():
+    if not _NUMPY:
+        try:
+            import numpy
+
+            _NUMPY.append(numpy)
+        except ImportError:  # pragma: no cover - numpy未導入の環境
+            _NUMPY.append(None)
+    return _NUMPY[0]
+
 
 # {
 #   責務: [
@@ -117,6 +131,38 @@ def over_rgba(
 #   ]
 # }
 def composite_on_white(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    if _numpy() is not None:
+        return _composite_on_white_numpy(buffers, width, height)
+    return _composite_on_white_python(buffers, width, height)
+
+
+# {
+#   責務: [ _composite_on_white_numpy: composite_on_whiteと同じ整数演算をnumpyで一括して行う ]
+#   処理: [
+#     下地のalphaは常に255のため、D=255*255となり、各チャンネルは
+#     (2*(Cs*As + Cd*(255-As)) + 255) // 510 に等しい。alpha 0の画素は変化させない
+#   ]
+#   戻り値: [ rgba: 純Python版とビット単位で同じバイト列 ]
+# }
+def _composite_on_white_numpy(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    _np = _numpy()
+    out = _np.full((width * height, 4), 255, dtype=_np.int64)
+    for buffer in buffers:
+        src = _np.frombuffer(buffer.data, dtype=_np.uint8).reshape(-1, 4).astype(_np.int64)
+        alpha = src[:, 3:4]
+        visible = alpha[:, 0] > 0
+        if not visible.any():
+            continue
+        mixed = src[:, :3] * alpha + out[:, :3] * (255 - alpha)
+        blended = (2 * mixed + 255) // 510
+        out[visible, :3] = blended[visible]
+    return out.astype(_np.uint8).tobytes()
+
+
+# {
+#   責務: [ _composite_on_white_python: numpy無しで使う、画素ごとの整数合成 ]
+# }
+def _composite_on_white_python(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
     output = bytearray(b"\xff" * (width * height * 4))
     for buffer in buffers:
         source = buffer.data
