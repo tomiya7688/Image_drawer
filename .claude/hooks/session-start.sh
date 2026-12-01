@@ -23,6 +23,6 @@ fi
 hashes=.venv/.session-start.sha256
 if ! sha256sum --check --status "$hashes" 2>/dev/null; then
   rm -f "$hashes"
-  .venv/bin/python -m pip install -q -e ".[dev]"
+  .venv/bin/python -m pip install -q -e ".[dev,tagger,text-encoder]"
   sha256sum .claude/hooks/session-start.sh pyproject.toml > "$hashes"
 fi

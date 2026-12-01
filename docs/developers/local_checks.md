@@ -43,7 +43,9 @@ origin/mainがなければfetchしてから再実行してください。チェ�
 
 作業開始時に、クラウドとローカルのGit状態を同じ手順で揃えます。`.claude/settings.json`のSessionStartフックが次の2つを順に実行します。
 
-- `.claude/hooks/session-start.sh`はクラウド専用です（`CLAUDE_CODE_REMOTE=true`のときだけ動きます）。tkinterの導入、Python 3.12のvenv作成、`pip install -e ".[dev]"`を行います。`pyproject.toml`とこのスクリプトのハッシュが変わらない限り何もしません。
+- `.claude/hooks/session-start.sh`はクラウド専用です（`CLAUDE_CODE_REMOTE=true`のときだけ動きます）。tkinterの導入、Python 3.12のvenv作成、`pip install -e ".[dev,tagger,text-encoder]"`を行います。`pyproject.toml`とこのスクリプトのハッシュが変わらない限り何もしません。
 - `scripts/sync_start.py`はクラウドとローカルの両方で動きます。fetchしたうえで、未コミットの変更が無く追従だけで済む場合に限り、上流ブランチへ早送りします。分岐・未push・origin/mainとの遅れは表示だけです。reset・stash・強制push・ブランチ削除はしません。fetchに失敗しても作業は止めません。
 
 非公開データは、受け渡しリポジトリ`data_transfar`から別途受け取ります（[画像Dataset](image_dataset.md)）。フックは受け取りません。手動で同期するときは`python scripts/sync_start.py`を実行してください。
+
+公開モデル（e5・WD ViT-large v3・PixAI v0.9、合計約2.5GB）は起動が遅くなるためフックでは取得しません。必要なときに`python scripts/fetch_models.py`を実行してください。取得済みのファイルは再取得せず、`models/`はGit管理外です。
