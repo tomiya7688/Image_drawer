@@ -18,7 +18,10 @@ BASE = {"text_match": 0.0, "text_attr": 0.0, "progress": 1.0}
 
 # {"責務": "短縮キーが設定と反復数へ展開される"}
 def test_parse_spec_expands_keys():
-    name, config, iterations = sweep.parse_spec("g10:gain=10,tm=4,attr=2,hidden=64,iter=400", BASE)
+    name, config, iterations = sweep.parse_spec(
+        "g10:enc=multi-e5-lexicon-v1,gain=10,tm=4,attr=2,hidden=64,iter=400", BASE
+    )
+    assert config["text_encoder_id"] == "multi-e5-lexicon-v1"
     assert name == "g10" and iterations == 400
     assert config["text_gain"] == 10.0 and config["policy_hidden"] == 64
     assert config["reward"]["training_weights"] == {

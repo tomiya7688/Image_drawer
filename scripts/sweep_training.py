@@ -17,7 +17,7 @@ from pathlib import Path
 REWARD_KEYS = {"tm": "text_match", "attr": "text_attr"}
 
 
-# {"責務": "'名前:キー=値,...' を設定JSONの辞書にする", "引数": "spec: 条件の文字列, base_weights: 既定の学習重み", "戻り値": "(名前, 設定dict, 反復数)", "エラー": "未知のキーはValueError", "補足": "キーはgain(text_gain)・hidden(policy_hidden)・tm(text_match)・attr(text_attr)・iter(反復数)"}
+# {"責務": "'名前:キー=値,...' を設定JSONの辞書にする", "引数": "spec: 条件の文字列, base_weights: 既定の学習重み", "戻り値": "(名前, 設定dict, 反復数)", "エラー": "未知のキーはValueError", "補足": "キーはenc(text_encoder_id)・gain(text_gain)・hidden(policy_hidden)・tm(text_match)・attr(text_attr)・iter(反復数)"}
 def parse_spec(spec: str, base_weights: dict[str, float]) -> tuple[str, dict, int | None]:
     name, _, rest = spec.partition(":")
     config: dict = {}
@@ -27,6 +27,8 @@ def parse_spec(spec: str, base_weights: dict[str, float]) -> tuple[str, dict, in
         key, _, value = item.partition("=")
         if key == "gain":
             config["text_gain"] = float(value)
+        elif key == "enc":
+            config["text_encoder_id"] = value
         elif key == "hidden":
             config["policy_hidden"] = int(value)
         elif key in REWARD_KEYS:
@@ -96,7 +98,11 @@ def format_table(results: list[tuple[str, dict]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dataset")
-    ap.add_argument("specs", nargs="+", help="名前:gain=10,tm=4,attr=2,hidden=64,iter=400 の形式")
+    ap.add_argument(
+        "specs",
+        nargs="+",
+        help="名前:enc=multi-e5-lexicon-v1,gain=10,tm=4,attr=2,hidden=64,iter=400 の形式",
+    )
     ap.add_argument("--out", type=Path, default=Path("experiments/sweep"))
     ap.add_argument("--iterations", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
