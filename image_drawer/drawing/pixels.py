@@ -55,6 +55,42 @@ class PixelBuffer:
         self.data[offset : offset + 4] = bytes(out)
 
     # {
+    #   責務: [ paint_over_batch: paint_overをまとめて配列で適用する（座標は互いに異なること） ]
+    #   処理: [ over_rgbaの式 D=255*As+Ad*(255-As)、Cout=round((Cs*As*255+Cd*Ad*(255-As))/D)、Aout=round(D/255) をint64で一括計算。D==0は全て0 ]
+    #   引数: [ xs, ys: 列と行のint64配列, rgb: 色, alpha8: 各画素のalpha(1..255)のint64配列 ]
+    # }
+    def paint_over_batch(self, xs, ys, rgb: tuple[int, int, int], alpha8) -> None:
+        np = _numpy()
+        view = np.frombuffer(self.data, dtype=np.uint8).reshape(-1, 4)
+        index = ys * self.width + xs
+        dst = view[index].astype(np.int64)
+        src_a = alpha8.astype(np.int64)
+        dst_a = dst[:, 3]
+        denom = 255 * src_a + dst_a * (255 - src_a)
+        safe = np.where(denom == 0, 1, denom)
+        out = np.zeros((index.size, 4), dtype=np.int64)
+        for channel in range(3):
+            numerator = rgb[channel] * src_a * 255 + dst[:, channel] * dst_a * (255 - src_a)
+            out[:, channel] = (2 * numerator + safe) // (2 * safe)
+        out[:, 3] = (2 * denom + 255) // 510
+        out[denom == 0] = 0
+        view[index] = out.astype(np.uint8)
+
+    # {
+    #   責務: [ erase_alpha_batch: erase_alphaをまとめて配列で適用する ]
+    #   処理: [ remaining=round(Ad*(255-As)/255)。0になった画素は[0,0,0,0]にする ]
+    # }
+    def erase_alpha_batch(self, xs, ys, alpha8) -> None:
+        np = _numpy()
+        view = np.frombuffer(self.data, dtype=np.uint8).reshape(-1, 4)
+        index = ys * self.width + xs
+        dst = view[index].astype(np.int64)
+        remaining = (2 * dst[:, 3] * (255 - alpha8.astype(np.int64)) + 255) // 510
+        dst[:, 3] = remaining
+        dst[remaining == 0] = 0
+        view[index] = dst.astype(np.uint8)
+
+    # {
     #   責務: [ clear_pixel: 画素1個を完全な透明 [0,0,0,0] へ置換する ]
     #   引数: [ x: 列, y: 行 ]
     # }

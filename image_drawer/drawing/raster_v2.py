@@ -230,3 +230,77 @@ def paint_stamps(
     for stamp in stamps:
         for x, y, alpha8 in stamp_alphas(stamp, preset, seed):
             apply(x, y, alpha8)
+
+
+# {
+#   責務: [ stamp_alpha_arrays: stamp_alphasと同じ結果を、numpyで一括して(xs, ys, alpha8)の配列にする ]
+#   処理: [
+#     stamp_alphasの整数演算をそのまま配列に写す。平方根は浮動小数の床を±1で補正して厳密な整数平方根にし、
+#     grainの乱数は下位32bitだけを使うため、uint64の桁あふれ（2^64での折り返し）が結果に影響しない
+#   ]
+#   引数: [ stamp: 配置済みスタンプ, preset: ブラシ, seed: grain用の固定seed ]
+#   戻り値: [ (xs, ys, alpha8): int64配列。stamp_alphasと同じ画素・同じ値（並びは行優先） ]
+#   補足: [ numpyは呼び出し時に読み込む（drawing.stageのimportで画像系ライブラリへ届かないため） ]
+# }
+def stamp_alpha_arrays(stamp: Stamp, preset: BrushPreset, seed: int):
+    import numpy as np
+
+    empty = np.zeros(0, dtype=np.int64)
+    if stamp.rect is None:
+        return empty, empty, empty
+    radius = stamp.diameter_q8 * 8
+    outer = radius + AA_HALF_Q12
+    inner = min(radius * preset.hardness_u16 // U16_MAX, max(0, radius - AA_HALF_Q12))
+    is_flat, is_soft = preset.tip == "flat", preset.tip == "soft_round"
+    xmin, xmax, ymin, ymax = stamp.rect
+    xs, ys = np.meshgrid(
+        np.arange(xmin, xmax + 1, dtype=np.int64), np.arange(ymin, ymax + 1, dtype=np.int64)
+    )
+    xs, ys = xs.ravel(), ys.ravel()
+    dx, dy = xs * 256 - stamp.cx_q8, ys * 256 - stamp.cy_q8
+    if is_flat:
+        sin_q16, cos_q16 = sin_cos_q16(preset.angle_cdeg)
+        minor = max(1024, radius * preset.aspect_u16 // U16_MAX)
+        u12 = (dx * cos_q16 + dy * sin_q16) >> 12
+        v12 = ((dy * cos_q16 - dx * sin_q16) >> 12) * radius // minor
+        squared = u12 * u12 + v12 * v12
+        keep = np.ones(xs.shape, dtype=bool)
+    else:
+        squared = (dx * dx + dy * dy) << 8
+        keep = squared < outer * outer
+    root = np.floor(np.sqrt(squared.astype(np.float64))).astype(np.int64)
+    root -= (root * root > squared).astype(np.int64)
+    root += ((root + 1) * (root + 1) <= squared).astype(np.int64)
+    ramp = (outer - root) * U16_MAX // (outer - inner)
+    if is_soft:
+        ramp = ramp * ramp * (3 * U16_MAX - 2 * ramp) // (U16_MAX * U16_MAX)
+    coverage = np.where(root <= inner, U16_MAX, np.where(root >= outer, 0, ramp))
+    keep &= coverage > 0
+    if preset.grain_u16:
+        value = (
+            np.uint64((seed * 0x9E3779B1) & M32)
+            ^ ((xs.astype(np.uint64) * np.uint64(0x85EBCA6B)) & np.uint64(M32))
+            ^ ((ys.astype(np.uint64) * np.uint64(0xC2B2AE35)) & np.uint64(M32))
+        )
+        value ^= value >> np.uint64(16)
+        value = (value * np.uint64(0x7FEB352D)) & np.uint64(M32)
+        value ^= value >> np.uint64(15)
+        value = (value * np.uint64(0x846CA68B)) & np.uint64(M32)
+        value ^= value >> np.uint64(16)
+        keep &= ~((value & np.uint64(0xFFFF)).astype(np.int64) < preset.grain_u16)
+    alpha16 = (2 * stamp.alpha_u16 * coverage + U16_MAX) // (2 * U16_MAX)
+    alpha8 = (2 * alpha16 * 255 + U16_MAX) // (2 * U16_MAX)
+    keep &= alpha8 > 0
+    return xs[keep], ys[keep], alpha8[keep]
+
+
+# {
+#   責務: [ paint_stamps_batch: スタンプ列を順に、1スタンプずつ配列でまとめて適用する ]
+#   処理: [ 同じスタンプ内の画素は互いに独立で、スタンプ間の順序だけが結果に効くため、paint_stampsと同じ結果になる ]
+#   引数: [ stamps, preset, seed: paint_stampsと同じ, apply_batch: (xs, ys, alpha8)の配列を受ける関数 ]
+# }
+def paint_stamps_batch(stamps: list[Stamp], preset: BrushPreset, seed: int, apply_batch) -> None:
+    for stamp in stamps:
+        xs, ys, alpha8 = stamp_alpha_arrays(stamp, preset, seed)
+        if xs.size:
+            apply_batch(xs, ys, alpha8)
