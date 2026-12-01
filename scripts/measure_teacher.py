@@ -42,11 +42,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--side", type=int, default=64)
     ap.add_argument("--out", type=Path)
+    ap.add_argument(
+        "--semantic", action="store_true", help="SigLIP2の意味的類似度も測る(重みが必要)"
+    )
     args = ap.parse_args(argv)
     rng = random.Random(0)
     files = rng.sample(sorted(glob.glob(args.images)), args.n)
     rows, stage_mae = [], {s: [] for s in STAGES}
     deterministic = True
+    scorer = None
+    if args.semantic:
+        from image_drawer.training.perceptual import SigLIPAlignScorer
+
+        scorer = SigLIPAlignScorer()
+    semantic: list[tuple[float, float, float]] = []
     for index, path in enumerate(files):
         image = Image.open(path).convert("RGB")
         result = TeacherPainter(args.side).paint(image)
@@ -57,6 +66,24 @@ def main(argv: list[str] | None = None) -> int:
         ).hexdigest()  # noqa: E731
         deterministic &= digest(result) == digest(again)
         ref = np.asarray(image.resize((args.side, args.side), Image.Resampling.BOX), dtype=np.uint8)
+        if scorer is not None:
+            big = lambda a: (
+                np.asarray(
+                    Image.fromarray(a).resize((384, 384), Image.Resampling.NEAREST),
+                    dtype=np.float64,
+                )
+                / 255.0
+            )  # noqa: E731
+            target = scorer.image_embedding(
+                np.asarray(image.resize((384, 384), Image.Resampling.BICUBIC), dtype=np.float64)
+                / 255.0
+            )
+            semantic.append(
+                tuple(
+                    float(scorer.image_embedding(big(a)) @ target)
+                    for a in (result.image, ref, np.full_like(ref, 255))
+                )
+            )
         white = mae(np.full_like(ref, 255), ref)
         strokes = sum(a.type == "stroke_v2" for a in result.actions)
         for report in result.reports:
@@ -75,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
         "工程ごとのMAE(平均): "
         + " → ".join(f"{s} {statistics.mean(v):.3f}" for s, v in stage_mae.items())
     )
+    if semantic:
+        m = [statistics.mean(x[i] for x in semantic) for i in range(3)]
+        print(
+            f"意味的な類似度(SigLIP2 cos): 教師の完成 {m[0]:.3f} / 見本を{args.side}pxに縮めただけ(上限の目安) {m[1]:.3f} / 白紙 {m[2]:.3f}"
+        )
     if args.out:
         args.out.write_text(
             json.dumps({"rows": rows, "deterministic": deterministic}, ensure_ascii=False),

@@ -19,8 +19,8 @@ def _target() -> np.ndarray:
 
 # {"責務": "全工程が描かれ、拒否が無く、同じ入力から同じActionと画像になる"}
 def test_teacher_is_deterministic_and_respects_stage_contract():
-    first = TeacherPainter(64).paint(_target())
-    second = TeacherPainter(64).paint(_target())
+    first = TeacherPainter(64, refine_per_px=3.0).paint(_target())
+    second = TeacherPainter(64, refine_per_px=3.0).paint(_target())
     assert [r.stage for r in first.reports] == list(STAGES)
     assert all(r.strokes >= 1 for r in first.reports)
     assert first.rejected == 0
@@ -33,7 +33,7 @@ def test_teacher_is_deterministic_and_respects_stage_contract():
 # {"責務": "完成画像が、白紙より見本に近い"}
 def test_teacher_final_image_is_closer_than_blank():
     target = _target()
-    result = TeacherPainter(64).paint(target)
+    result = TeacherPainter(64, refine_per_px=3.0).paint(target)
     blank = np.abs(255.0 - target.astype(np.float64)).mean() / 255.0
     assert result.reports[-1].mae < 0.5 * blank
 

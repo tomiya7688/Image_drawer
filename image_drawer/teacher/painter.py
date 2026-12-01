@@ -95,10 +95,75 @@ def edge_strength(rgb: NDArray) -> NDArray[np.float64]:
     return np.clip(np.hypot(gx, gy) / 4.0, 0.0, 1.0)
 
 
+# {"責務": "色を含む輪郭の強さ(各チャンネルのSobelの最大)を0〜1で返す", "引数": "rgb: (H,W,3)のuint8", "戻り値": "(H,W)のfloat"}
+def color_edge_strength(rgb: NDArray) -> NDArray[np.float64]:
+    return np.max(
+        [edge_strength(np.repeat(rgb[..., c : c + 1], 3, axis=2)) for c in range(3)], axis=0
+    )
+
+
+# {"責務": "輪郭を非極大抑制で約1画素の線に細くする", "引数": "strength: 輪郭の強さ, threshold: しきい値", "戻り値": "(H,W)のbool", "処理": "水平・垂直のどちらかの方向で、両隣より弱くない画素だけを残す"}
+def thin_edges(strength: NDArray[np.float64], threshold: float) -> NDArray[np.bool_]:
+    padded = np.pad(strength, 1, mode="constant")
+    centre = padded[1:-1, 1:-1]
+    horizontal = (centre >= padded[1:-1, :-2]) & (centre >= padded[1:-1, 2:])
+    vertical = (centre >= padded[:-2, 1:-1]) & (centre >= padded[2:, 1:-1])
+    return (centre > threshold) & (horizontal | vertical)
+
+
+# {"責務": "8近傍で連結した画素を、端点から順にたどって折れ線(画素の列)にする", "引数": "mask: 輪郭の画素, min_length: 捨てる最小の長さ", "戻り値": "画素列(x,y)のリスト", "処理": "端点(隣が1つ)があればそこから、無ければ任意の画素から、未訪問の隣を貪欲にたどる"}
+def trace_polylines(mask: NDArray[np.bool_], min_length: int = 4) -> list[list[tuple[int, int]]]:
+    height, width = mask.shape
+    remaining = {(int(x), int(y)) for y, x in zip(*np.nonzero(mask), strict=True)}
+    offsets = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
+    neighbours = lambda p: [
+        (p[0] + dx, p[1] + dy) for dx, dy in offsets if (p[0] + dx, p[1] + dy) in remaining
+    ]  # noqa: E731
+    lines: list[list[tuple[int, int]]] = []
+    while remaining:
+        ends = [p for p in sorted(remaining) if len(neighbours(p)) == 1]
+        start = ends[0] if ends else min(remaining)
+        path, current = [start], start
+        remaining.discard(start)
+        while True:
+            options = neighbours(current)
+            if not options:
+                break
+            current = min(
+                options, key=lambda q: (abs(q[0] - current[0]) + abs(q[1] - current[1]), q)
+            )
+            remaining.discard(current)
+            path.append(current)
+        if len(path) >= min_length:
+            lines.append(path)
+    return lines
+
+
+# {"責務": "Douglas-Peuckerで折れ線を少ない点に近似する", "引数": "points: 画素列, epsilon: 許容する距離(px)", "戻り値": "近似後の点列"}
+def simplify(points: list[tuple[int, int]], epsilon: float) -> list[tuple[int, int]]:
+    if len(points) < 3:
+        return points
+    (x0, y0), (x1, y1) = points[0], points[-1]
+    length = max(1e-9, float(np.hypot(x1 - x0, y1 - y0)))
+    distances = [abs((x1 - x0) * (y0 - y) - (x0 - x) * (y1 - y0)) / length for x, y in points[1:-1]]
+    index = int(np.argmax(distances)) + 1
+    if distances[index - 1] <= epsilon:
+        return [points[0], points[-1]]
+    return simplify(points[: index + 1], epsilon)[:-1] + simplify(points[index:], epsilon)
+
+
 # {"責務": "教師描画器。画像1枚から、工程順のActionと完成画像を作る", "フィールド": "side: キャンバスの一辺(px), seed: エンジンのseed"}
 class TeacherPainter:
-    def __init__(self, side: int = 64, seed: int = 0) -> None:
+    def __init__(
+        self,
+        side: int = 64,
+        seed: int = 0,
+        refine_per_px: float = 3.0,
+        fill_divisors: tuple[int, ...] = (8, 16, 32),
+    ) -> None:
         self.side, self.seed = side, seed
+        self.refine_per_px = refine_per_px  # 修正の筆数 = refine_per_px * 一辺のpx
+        self.fill_divisors = fill_divisors  # 基本色の筆の太さ = 一辺 / 各値(粗い順)
 
     # {"責務": "提案を工程Controllerへ出し、受理されたら記録する", "引数": "action: 提案", "戻り値": "受理されたか", "副作用": "actionsとrejectedを更新"}
     def _propose(
@@ -188,35 +253,31 @@ class TeacherPainter:
                     ),
                 )
 
-    # {"責務": "輪郭の線: 強い輪郭の連なりを、水平・垂直の線として引く", "引数": "soft: 下書き(鉛筆・低い閾値)か本描き(ペン・高い閾値)か"}
+    # {"責務": "輪郭の線: 輪郭を細くして連結をたどり、方向を持つ折れ線として引く", "引数": "soft: 下書き(鉛筆・低いしきい値・粗い近似)か本描き(ペン・高いしきい値・細かい近似)か"}
     def _lines(self, controller, engine, result, ref, stage, soft: bool) -> None:
-        edges = edge_strength(ref) > (0.25 if soft else 0.4)
-        brush, px, opacity = ("pencil_graphite", 1, 60) if soft else ("ink_fine", 1, 100)
+        scale = self.side / 64
+        strength = color_edge_strength(ref)
+        mask = thin_edges(strength, 0.22 if soft else 0.35)
+        brush, px, opacity = (
+            ("pencil_graphite", max(1, round(scale)), 60)
+            if soft
+            else ("ink_fine", max(1, round(scale)), 100)
+        )
         self._setup(controller, result, stage, brush, 0, px, opacity)
-        for axis in (0, 1):
-            grid = edges if axis == 0 else edges.T
-            for i, row in enumerate(grid):
-                run = None
-                for j in list(np.flatnonzero(row)) + [-1]:
-                    if run is not None and j == run[1] + 1:
-                        run = (run[0], j)
-                        continue
-                    if run is not None and run[1] - run[0] >= 2:
-                        a, b = (run[0], i), (run[1], i)
-                        pts = [a, b] if axis == 0 else [(a[1], a[0]), (b[1], b[0])]
-                        self._propose(
-                            controller,
-                            result,
-                            self._act(
-                                "stroke_v2",
-                                {"samples": self._samples([(p[0] + 0.5, p[1] + 0.5) for p in pts])},
-                            ),
-                        )
-                    run = (j, j) if j >= 0 else None
-        if not any(
-            a.type == "stroke_v2" for a in result.actions if a.payload.get("samples") and False
-        ):
-            self._ensure_stroke(controller, result, stage)
+        epsilon = (2.0 if soft else 1.0) * scale
+        for path in trace_polylines(mask, min_length=max(4, round(4 * scale))):
+            points = simplify(path, epsilon)
+            for start in range(0, len(points) - 1, 7):  # 1回の筆は最大8点
+                chunk = points[start : start + 8]
+                self._propose(
+                    controller,
+                    result,
+                    self._act(
+                        "stroke_v2",
+                        {"samples": self._samples([(x + 0.5, y + 0.5) for x, y in chunk])},
+                    ),
+                )
+        self._ensure_stroke(controller, result, stage)
 
     # {"責務": "その工程に有効な一筆が無いとき、1画素の点を打つ(工程の機械的な合格条件を守る)", "引数": "stage: 工程"}
     def _ensure_stroke(self, controller, result, stage) -> None:
@@ -226,34 +287,40 @@ class TeacherPainter:
             controller, result, self._act("stroke_v2", {"samples": self._samples([(1.0, 1.0)])})
         )
 
-    # {"責務": "基本色: 帯状の横ストロークで、領域ごとにパレット色を塗る", "引数": "controller, engine, result, ref, stage"}
+    # {"責務": "基本色: 粗い筆から細い筆へ、見本との差が大きい場所だけを、帯状の横ストロークで塗る", "引数": "controller, engine, result, ref, stage"}
     def _base_color(self, controller, engine, result, ref, stage) -> None:
-        band = 4
-        self._setup(controller, result, stage, "paint_round_opaque", 0, band + 1, 100)
-        cols = self.side // band
-        picks = {}
-        for by in range(0, self.side, band):
-            row = ref[by : by + band].reshape(band, cols, band, 3).mean((0, 2))
-            picks[by] = nearest_palette(row)
-        for color in sorted({int(c) for v in picks.values() for c in v}):
-            self._propose(controller, result, self._act("select_color", {"color_id": color}))
-            for by, ids in picks.items():
-                start = None
-                for cx in range(cols + 1):
-                    same = cx < cols and int(ids[cx]) == color
-                    if same and start is None:
-                        start = cx
-                    if not same and start is not None:
-                        pts = [
-                            (start * band + 0.5, by + band / 2),
-                            (cx * band - 0.5, by + band / 2),
-                        ]
-                        self._propose(
-                            controller,
-                            result,
-                            self._act("stroke_v2", {"samples": self._samples(pts)}),
-                        )
-                        start = None
+        for level, cell in enumerate(self.side // d for d in self.fill_divisors):
+            cell = max(2, cell)
+            current = self._render(engine)
+            count = self.side // cell
+            error = (
+                np.abs(current.astype(np.float64) - ref)
+                .mean(-1)
+                .reshape(count, cell, count, cell)
+                .mean((1, 3))
+            )
+            cells = ref.reshape(count, cell, count, cell, 3).mean((1, 3))
+            picks = nearest_palette(cells).reshape(count, count)
+            todo = error > (0.0 if level == 0 else 14.0)
+            self._setup(controller, result, stage, "paint_round_opaque", 0, cell + 1, 100)
+            for color in sorted({int(c) for c in picks[todo]}):
+                self._propose(controller, result, self._act("select_color", {"color_id": color}))
+                for row in range(count):
+                    start = None
+                    for col in range(count + 1):
+                        same = col < count and todo[row, col] and int(picks[row, col]) == color
+                        if same and start is None:
+                            start = col
+                        if not same and start is not None:
+                            y = row * cell + cell / 2
+                            pts = [(start * cell + 0.5, y), (col * cell - 0.5, y)]
+                            self._propose(
+                                controller,
+                                result,
+                                self._act("stroke_v2", {"samples": self._samples(pts)}),
+                            )
+                            start = None
+        self._ensure_stroke(controller, result, stage)
 
     # {"責務": "陰影・仕上げ: 見本のほうが暗い・明るい場所へ、柔らかい筆を重ねる", "引数": "controller, engine, result, ref, stage"}
     def _shading(self, controller, engine, result, ref, stage) -> None:
@@ -282,8 +349,9 @@ class TeacherPainter:
             self._ensure_stroke(controller, result, stage)
 
     # {"責務": "修正・確認: 見本との差が大きい場所を、小さい筆で順に直す", "引数": "controller, engine, result, ref, stage"}
-    def _refine(self, controller, engine, result, ref, stage, count: int = 80) -> None:
+    def _refine(self, controller, engine, result, ref, stage, count: int = 0) -> None:
         cell = 2
+        count = count or int(self.refine_per_px * self.side)
         self._setup(controller, result, stage, "paint_round_opaque", 0, cell + 1, 100)
         done: set[tuple[int, int]] = set()
         for _ in range(count):
