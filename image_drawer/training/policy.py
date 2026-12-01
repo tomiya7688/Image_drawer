@@ -10,7 +10,7 @@ from typing import Callable, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from image_drawer.drawing import DrawingAction
+from image_drawer.drawing import DrawingAction, default_catalog
 from image_drawer.training.action_codec import (
     ActionChoice,
     brush_mask,
@@ -140,7 +140,7 @@ def stroke_fields(walked: StrokeWalk) -> dict[str, object]:
 #   ]
 # }
 def categorical_terms(
-    sample: PolicySample, shape: StrokeShape
+    sample: PolicySample, shape: StrokeShape, size_mask: NDArray[np.bool_] | None = None
 ) -> list[tuple[str, int, NDArray[np.bool_] | None]]:
     choice = sample.choice
     terms: list[tuple[str, int, NDArray[np.bool_] | None]] = [
@@ -154,11 +154,39 @@ def categorical_terms(
     elif kind == "select_brush":
         terms.append(("brush", int(choice.brush_index), brush_mask()))
     elif kind == "set_brush_params":
-        terms.append(("size", int(choice.size_level), None))
+        terms.append(("size", int(choice.size_level), size_mask))
         terms.append(("opacity", int(choice.opacity_level), None))
     elif kind == "stroke_v2":
         terms.extend(resolve_stroke(choice, shape, sample.stroke_prev_end).terms)
     return terms
+
+
+# 工程ごとの筆の太さの範囲(キャンバス一辺に対する割合。None=制限なし)。人が描くときの「大きい形から小さい形へ」
+SIZE_BAND_FRACTIONS: dict[str, tuple[float | None, float | None]] = {
+    "rough": (1 / 32, None),
+    "base_color": (1 / 32, None),
+    "sketch": (None, 1 / 4),
+    "final_drawing": (None, 1 / 4),
+    "shading": (None, 1 / 4),
+    "refine": (None, 1 / 8),
+}
+
+
+# {
+#   責務: [ size_mask: 工程に合う筆の太さだけを許す真偽の配列を作る ]
+#   処理: [ 1: 太さ(px)の表を読む 2: 下限・上限をキャンバス一辺の割合から決める 3: 全てが禁止になるなら制限しない ]
+#   引数: [ stage_id: 工程、canvas_side: キャンバス一辺(px) ]
+#   戻り値: [ mask: 長さSIZE_LEVELSの真偽の配列。未知の工程は全て許可 ]
+# }
+def size_mask(stage_id: str, canvas_side: int) -> NDArray[np.bool_]:
+    sizes = np.array(default_catalog().size_px, dtype=np.float64)
+    mask = np.ones(len(sizes), dtype=bool)
+    low, high = SIZE_BAND_FRACTIONS.get(stage_id, (None, None))
+    if low is not None:
+        mask &= sizes >= canvas_side * low
+    if high is not None:
+        mask &= sizes <= max(canvas_side * high, float(sizes.min()))
+    return mask if mask.any() else np.ones(len(sizes), dtype=bool)
 
 
 # {
@@ -221,6 +249,16 @@ class ParametricPolicy:
             grads.add(TRUNK, back * (1.0 - hidden * hidden), features)
 
     # {
+    #   責務: [ _size_mask: 工程ごとの筆の太さの許可(size_stage_maskが有効なときだけ。無効ならNone) ]
+    #   引数: [ stage_id: 工程 ]
+    #   戻り値: [ mask: 長さSIZE_LEVELSの真偽、またはNone ]
+    # }
+    def _size_mask(self, stage_id: str) -> NDArray[np.bool_] | None:
+        if not self.config.size_stage_mask:
+            return None
+        return size_mask(stage_id, self.config.canvas_side)
+
+    # {
     #   責務: [ _logits: headの出力(重み x 特徴) ]
     # }
     def _logits(self, name: str, features: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -259,7 +297,7 @@ class ParametricPolicy:
         elif kind == "select_brush":
             fields["brush_index"] = draw("brush", brush_mask())
         elif kind == "set_brush_params":
-            fields["size_level"] = draw("size")
+            fields["size_level"] = draw("size", self._size_mask(observation.stage_id))
             fields["opacity_level"] = draw("opacity")
         elif kind == "stroke_v2":
             walked = walk_stroke(shape, prev_end, draw)
@@ -288,7 +326,9 @@ class ParametricPolicy:
         total = 0.0
         temperature = self.config.softmax_temperature
         inputs, hidden = self._expand(sample.features)
-        for name, index, mask in categorical_terms(sample, self.config.stroke_shape):
+        for name, index, mask in categorical_terms(
+            sample, self.config.stroke_shape, self._size_mask(sample.stage_id)
+        ):
             probabilities = self._probabilities(name, inputs, mask)
             total += math.log(probabilities[index])
             output_grad = -probabilities
@@ -308,7 +348,9 @@ class ParametricPolicy:
         total = 0.0
         temperature = self.config.softmax_temperature
         inputs, hidden = self._expand(sample.features)
-        for name, _index, mask in categorical_terms(sample, self.config.stroke_shape):
+        for name, _index, mask in categorical_terms(
+            sample, self.config.stroke_shape, self._size_mask(sample.stage_id)
+        ):
             probabilities = self._probabilities(name, inputs, mask)
             entropy = categorical_entropy(probabilities)
             total += entropy
