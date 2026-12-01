@@ -4,7 +4,7 @@
 >
 > **状態:** 設計案。実装は未着手。測定値は2026-12-01のクラウド環境（CPU 4コア、GPUなし）。
 >
-> **関連:** [品質と導線の見直し](design_quality_review.md)のB3・B4、[学習設計](design_trainer.md)
+> **関連:** [品質と導線の見直し](design_quality_review.md)のB3・B4、[学習設計](design_trainer.md)、[練習による上達の学習設計](design_practice_learning.md)
 
 # 規模の引き上げ設計
 

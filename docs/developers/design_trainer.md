@@ -395,6 +395,8 @@ Actor-critic、PPO、画像encoderを使うPolicyは、v0で比較する価値�
 
 ## 5. target隔離の検査
 
+> 練習の学習設計（[design_practice_learning.md](design_practice_learning.md)）では、模写・記憶の段階に限り、見本を`reference`キーで観測へ渡します。この節の隔離は、文章だけのモード（想像・自己点検・推論）で必須です。その観測に`reference`が無いことも、検査に加えます。
+
 ### 5.1 型で隔離する
 
 - `policy.py`、`observation.py`、`action_codec.py`、`text_encoder.py`、`policy_params.py`は、`image_drawer.dataset`、`reward`、`rollout`のうち`Trial`以外を**importしません**。静的テスト（T-IMPORT）が`ast`でimport先を調べます。
