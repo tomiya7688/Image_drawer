@@ -17,6 +17,8 @@ from image_drawer.drawing import DrawingAction, Engine
 from image_drawer.drawing.palette import palette_rgb
 from image_drawer.drawing.stage import Budget, judge_style_intent
 from image_drawer.drawing.stage.controller import StageController
+from image_drawer.teacher.quantize import quantize_stroke
+from image_drawer.training.stroke_geometry import StrokeShape
 
 SIZE_PX = (
     1,
@@ -158,15 +160,30 @@ class TeacherPainter:
         self,
         side: int = 64,
         seed: int = 0,
-        refine_per_px: float = 3.0,
-        fill_divisors: tuple[int, ...] = (8, 16, 32),
+        refine_per_px: float = 30.0,
+        fill_divisors: tuple[int, ...] = (8, 16, 32, 64),
+        stroke_shape: StrokeShape | None = None,
     ) -> None:
         self.side, self.seed = side, seed
+        self.stroke_shape = stroke_shape  # 指定すると、筆を方策の行動符号で表せる形へ量子化する
         self.refine_per_px = refine_per_px  # 修正の筆数 = refine_per_px * 一辺のpx
         self.fill_divisors = fill_divisors  # 基本色の筆の太さ = 一辺 / 各値(粗い順)
 
     # {"責務": "提案を工程Controllerへ出し、受理されたら記録する", "引数": "action: 提案", "戻り値": "受理されたか", "副作用": "actionsとrejectedを更新"}
     def _propose(
+        self, controller: StageController, result: TeacherResult, action: DrawingAction
+    ) -> bool:
+        if self.stroke_shape is not None and action.type == "stroke_v2":
+            points = [(s["x_q8"] / 256, s["y_q8"] / 256) for s in action.payload["samples"]]
+            accepted = True
+            for chunk in quantize_stroke(points, self.side, self.stroke_shape):
+                action_q = self._act("stroke_v2", {"samples": self._samples(chunk)})
+                accepted &= self._submit(controller, result, action_q)
+            return accepted
+        return self._submit(controller, result, action)
+
+    # {"責務": "提案を工程Controllerへそのまま出し、受理されたら記録する", "引数": "action: 提案", "戻り値": "受理されたか", "副作用": "actionsとrejectedを更新"}
+    def _submit(
         self, controller: StageController, result: TeacherResult, action: DrawingAction
     ) -> bool:
         outcome = controller.propose(action)
