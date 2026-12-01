@@ -21,6 +21,18 @@ MODELS = {
         "SmilingWolf/wd-vit-large-tagger-v3",
         ["model.onnx", "selected_tags.csv"],
     ),
+    "siglip2-base": (
+        "google/siglip2-base-patch16-224",
+        [
+            "config.json",
+            "model.safetensors",
+            "preprocessor_config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "tokenizer.model",
+        ],
+    ),
     "corrupt/caformer_s36_v0_focal": (
         "deepghs/ai_image_corrupted",
         ["caformer_s36_v0_focal/model.onnx", "caformer_s36_v0_focal/meta.json"],
