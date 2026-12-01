@@ -84,6 +84,17 @@ flowchart TD
 - 評価: `scripts/tag_resolver_eval.py` と `tests/prompting/data/tag_resolver_gold.json`。
 - テスト: `tests/prompting/`（18 件）。
 
+## 5.1 推論への組み込み（2026-12-01）
+
+学習の text 条件は Tagger のタグ列（アンダースコアつきを `, ` でつないだ文字列）で作られているため、
+文章をそのまま符号化すると形が合いません。`image_drawer/prompting/prompt_normalizer.py` の
+`normalize_prompt` が TagResolver でタグ列に直し、解決できなければ原文を返します（情報を捨てません）。
+
+- `generate_episode(..., prompt_transform=)` が方策へ渡す文字列だけを変換します。Episode には原文を残し、作品指定の判定（`judge_style_intent`）も原文で行います。
+- CLI は `--tag-vocab <selected_tags.csv>`（複数可）を付けたときだけ有効です。`--tag-e5-dir` で意味検索、`--tag-cache` で索引キャッシュを使います。指定しなければ従来どおりです。
+- テスト: `tests/prompting/test_prompt_normalizer.py`。
+- 未実施: 学習済み方策での効果測定（変換あり・なしの比較）と GUI の入力欄への組み込み。
+
 ## 6. 制約と未決事項
 
 - 調整用の 58 例は上振れしています。調整に使っていない例文での初回値は F1 0.77 でした。修正後の 0.90 も調整後の値なので、次は新しい例文で測ります。

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import pixels as pixels_module
 from . import raster_v1, raster_v2
 from .catalog import BrushCatalog
 from .handlers import charge_budget, writable_layer
@@ -164,20 +163,15 @@ def handle_stroke_v2(
     # 色の解決も含め、失敗し得る処理を全て予算の課金より前に済ませる(失敗時に状態を変えない)。
     rgb = None if is_erase else palette_rgb(state.selected_color_id)
     charge_budget(state, len(samples), area)
-    if pixels_module._numpy() is not None:  # numpyがあれば、スタンプ単位で一括して適用する
-        if is_erase:
-            raster_v2.paint_stamps_batch(stamps, preset, state.seed, layer.pixels.erase_alpha_batch)
-            return
-        raster_v2.paint_stamps_batch(
-            stamps,
-            preset,
-            state.seed,
-            lambda xs, ys, alpha: layer.pixels.paint_over_batch(xs, ys, rgb, alpha),
+    if is_erase:
+        raster_v2.paint_stamps(
+            stamps, preset, state.seed, layer.pixels.erase_alpha, layer.pixels.erase_alpha_many
         )
         return
-    if is_erase:
-        raster_v2.paint_stamps(stamps, preset, state.seed, layer.pixels.erase_alpha)
-        return
     raster_v2.paint_stamps(
-        stamps, preset, state.seed, lambda x, y, alpha: layer.pixels.paint_over(x, y, rgb, alpha)
+        stamps,
+        preset,
+        state.seed,
+        lambda x, y, alpha: layer.pixels.paint_over(x, y, rgb, alpha),
+        lambda xs, ys, alphas: layer.pixels.paint_over_many(xs, ys, rgb, alphas),
     )

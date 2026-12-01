@@ -55,6 +55,14 @@ def create_parser() -> argparse.ArgumentParser:
         help="学習済みcheckpointをPolicyとして登録（--train-configが必要）",
     )  # fmt: skip
     parser.add_argument("--train-config", help="checkpointの学習設定JSON（TrainConfig.to_dict）")
+    parser.add_argument(
+        "--tag-vocab", action="append", default=[], metavar="SELECTED_TAGS_CSV",
+        help="指定すると、文章を学習と同じタグ列へ直してから方策へ渡す(selected_tags.csv、複数可)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--tag-e5-dir", help="意味検索用のe5(ONNX)のディレクトリ。省略で意味検索なし"
+    )
+    parser.add_argument("--tag-cache", help="意味検索の索引キャッシュ(npz)")
     return parser
 
 
@@ -118,7 +126,17 @@ def _draw(args: argparse.Namespace, registry: PolicyRegistry) -> int:
     )
     out_dir = Path(args.out_dir)
     check_out_dir(out_dir, args.overwrite)
-    outcome = generate_episode(request, registry)
+    transform = None
+    if args.tag_vocab:
+        from image_drawer.prompting.embedders import E5OnnxEmbedder
+        from image_drawer.prompting.prompt_normalizer import make_transform
+        from image_drawer.prompting.resolver_factory import build_resolver
+
+        embedder = E5OnnxEmbedder(args.tag_e5_dir) if args.tag_e5_dir else None
+        cache = Path(args.tag_cache) if args.tag_cache else None
+        resolver = build_resolver([Path(v) for v in args.tag_vocab], embedder, cache)
+        transform = make_transform(resolver)
+    outcome = generate_episode(request, registry, prompt_transform=transform)
     written = write_outcome(outcome, out_dir, overwrite=args.overwrite)
     document: dict[str, Any] = {
         "status": outcome.status,

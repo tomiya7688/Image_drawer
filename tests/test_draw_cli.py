@@ -141,6 +141,7 @@ def test_draw_cli_has_no_image_input_option() -> None:
         "--help", "--prompt", "--prompt-file", "--replay", "--list-policies", "--policy",
         "--max-actions", "--seed", "--width", "--height", "--out-dir", "--overwrite",
         "--frames", "--expect-image", "--checkpoint", "--train-config",
+        "--tag-vocab", "--tag-e5-dir", "--tag-cache",
     }  # fmt: skip
     assert not [o for o in options if any(w in o for w in ("image", "sketch", "draft", "ref"))
                 and o != "--expect-image"]  # fmt: skip

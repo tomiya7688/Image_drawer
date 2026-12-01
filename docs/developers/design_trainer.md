@@ -834,7 +834,7 @@ text条件は単位ベクトルで、384次元に分かれて1次元あたり約
 
 | 対策 | 内容 | 検証 |
 | --- | --- | --- |
-| ブラシ描画の一括化 | `stamp_alpha_arrays`と`paint_stamps_batch`で、1スタンプ分を整数のint64配列でまとめて計算し、`paint_over_batch`・`erase_alpha_batch`で適用する。numpyが無い環境は元の実装へ戻る | 全12ブラシ・乱数のスタンプで、元の列挙と(x, y, alpha8)が完全一致。下地が半透明でも画素列が完全一致（`tests/test_raster_batch.py`）。既存のgoldenも全て通過 |
+| ブラシ描画の一括化 | `stamp_alphas_np`で1スタンプ分をint64配列で一括計算し、`paint_over_many`・`erase_alpha_many`で適用する。numpyが無い環境は元の実装へ戻る。同じ内容を、ローカル側がmainへ先に入れていたため、このセッションの重複した実装は捨て、mainの実装に統一した | 全ブラシ・乱数のスタンプで、元の列挙と一致し、既存のgoldenも全て通過（`tests/test_stamps_numpy.py`、`tests/test_composite_numpy.py`） |
 | 縮小の高速化 | 縮小率が小さい整数倍（ブロックが4以下）は、reshapeして平均を取る。重み行列はキャッシュする | 値は面積平均で、元の実装との最大差は約2e-16 |
 
 測定（タグ付けなどが並走する同じ高負荷の環境、1反復）です。
