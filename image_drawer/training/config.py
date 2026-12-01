@@ -28,6 +28,7 @@ REWARD_COMPONENTS: tuple[str, ...] = (
     "perceptual",
     "text_match",
     "text_attr",
+    "text_align",
     "progress",
     "action_cost",
     "final_bonus",
@@ -37,7 +38,7 @@ REWARD_COMPONENTS: tuple[str, ...] = (
 # 記録・評価だけに使い、更新には使わない成分(重み0)。outline/color/perceptualは
 # progress(potentialの差)を特徴群で分解した記録で、学習はprogressで行う(二重計上しない)。
 _RECORD_ONLY_COMPONENTS = frozenset(
-    {"shape", "outline", "color", "perceptual", "text_match", "text_attr"}
+    {"shape", "outline", "color", "perceptual", "text_match", "text_attr", "text_align"}
 )
 
 
@@ -66,6 +67,7 @@ class RewardConfig:
     action_cost_scale: float = 0.05
     final_bonus_scale: float = 2.0
     failure_penalty: float = -1.0
+    semantic_model_dir: str = "models/siglip2-base"  # text_alignの重み>0のときに読むSigLIP2の場所
 
     # {
     #   責務: [__post_init__: 成分名・重み・係数の範囲を検証する]
@@ -267,8 +269,13 @@ class TrainConfig:
         data["curriculum"]["stage_counts"] = list(self.curriculum.stage_counts)
         data["curriculum"]["iterations_per_stage"] = list(self.curriculum.iterations_per_stage)
         weights = dict(self.reward.training_weights)
-        if weights.get("text_attr") == 0.0:
-            del weights["text_attr"]  # 後から足した記録専用成分は、0なら従来のconfig_hashを保つ
+        for late_component in ("text_attr", "text_align"):
+            if weights.get(late_component) == 0.0:
+                del weights[
+                    late_component
+                ]  # 後から足した記録専用成分は、0なら従来のconfig_hashを保つ
+        if data["reward"].get("semantic_model_dir") == "models/siglip2-base":
+            del data["reward"]["semantic_model_dir"]  # 既定の場所なら従来のconfig_hashを保つ
         data["reward"]["training_weights"] = weights
         return data
 
@@ -286,6 +293,7 @@ class TrainConfig:
             # 後から足した記録専用成分(text_attr)が無い旧configは、0(記録のみ)で補う
             reward_raw["training_weights"] = {
                 "text_attr": 0.0,
+                "text_align": 0.0,
                 **dict(reward_raw["training_weights"]),
             }
         reward = RewardConfig(**reward_raw)

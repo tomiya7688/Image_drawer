@@ -10,6 +10,7 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from numpy.typing import NDArray
@@ -86,8 +87,10 @@ def _round_half_away(value: float) -> int:
 
 # {
 #   責務: [ displacement_table: 方向x長さの整数変位(格子単位)。形状(16, 長さ段階数, 2)=(dx, dy) ]
+#   補足: [ 同じlengthsの結果をキャッシュして使い回す。返す配列は読み取り専用 ]
 #   処理: [ θ=d x 22.5度、d=0が+x、yは下向き正の時計回り。変位は(round(L cos θ), round(L sin θ)) ]
 # }
+@lru_cache(maxsize=64)
 def displacement_table(lengths: tuple[int, ...]) -> NDArray[np.int64]:
     table = np.zeros((DIRECTIONS, len(lengths), 2), dtype=np.int64)
     for direction in range(DIRECTIONS):
@@ -97,6 +100,7 @@ def displacement_table(lengths: tuple[int, ...]) -> NDArray[np.int64]:
                 _round_half_away(length * math.cos(theta)),
                 _round_half_away(length * math.sin(theta)),
             )
+    table.flags.writeable = False
     return table
 
 
@@ -121,7 +125,9 @@ def valid_moves(shape: StrokeShape, pos: GridPoint) -> NDArray[np.bool_]:
 
 # {
 #   責務: [ start_mask: 1本目の線分を引ける始点マスの真偽(長さG*G、添字はgy*G+gx) ]
+#   補足: [ 同じ形状の結果をキャッシュして使い回す。返す配列は読み取り専用 ]
 # }
+@lru_cache(maxsize=64)
 def start_mask(shape: StrokeShape) -> NDArray[np.bool_]:
     table = displacement_table(shape.lengths)
     grid = shape.grid
@@ -131,7 +137,9 @@ def start_mask(shape: StrokeShape) -> NDArray[np.bool_]:
     ends_y = gy[..., None, None] + table[..., 1]
     inside = (ends_x >= 0) & (ends_x < grid) & (ends_y >= 0) & (ends_y < grid)
     moving = (table[..., 0] != 0) | (table[..., 1] != 0)
-    return (inside & moving).any(axis=(2, 3)).reshape(-1)
+    mask = (inside & moving).any(axis=(2, 3)).reshape(-1)
+    mask.flags.writeable = False
+    return mask
 
 
 # {
