@@ -28,3 +28,5 @@ data/*
 # ローカルのレビュー基準を除外し、コーディング規約はGit管理します。
 /レビュー基準.md
 /docs/kadoka-codex/review_criteria.md
+# 公開前の非公開メモ(クラウドファンディングの調査など)はGitに入れない
+/private/
