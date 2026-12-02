@@ -190,6 +190,8 @@ class TrainConfig:
     policy_hidden: int = 0
     # text_conditionの倍率。1なら従来。単位ベクトルのtextは各画素特徴より小さく、方策がpromptを使わない対策(12.13)
     text_gain: float = 1.0
+    # Trueならtextと工程one-hotの外積を特徴へ足す(工程ごとにtextの効きを変える。M5「textを使う」の改善案)。既定のFalseは従来どおり
+    text_stage_interaction: bool = False
     # Trueなら工程ごとに筆の太さの範囲を絞る(ラフ・下塗りは太く、線・影・仕上げは細く)。既定のFalseは従来どおり
     size_stage_mask: bool = False
     reward: RewardConfig = field(default_factory=RewardConfig)
@@ -264,6 +266,8 @@ class TrainConfig:
             del data["policy_hidden"]  # 線形は従来のconfig_hashを保つ
         if self.text_gain == 1.0:
             del data["text_gain"]  # 既定なら従来のconfig_hashを保つ
+        if not self.text_stage_interaction:
+            del data["text_stage_interaction"]  # 既定なら従来のconfig_hashを保つ
         if not self.size_stage_mask:
             del data["size_stage_mask"]  # 既定なら従来のconfig_hashを保つ
         data["curriculum"]["stage_counts"] = list(self.curriculum.stage_counts)

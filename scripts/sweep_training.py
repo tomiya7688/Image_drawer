@@ -17,7 +17,7 @@ from pathlib import Path
 REWARD_KEYS = {"tm": "text_match", "attr": "text_attr", "align": "text_align"}
 
 
-# {"責務": "'名前:キー=値,...' を設定JSONの辞書にする", "引数": "spec: 条件の文字列, base_weights: 既定の学習重み", "戻り値": "(名前, 設定dict, 反復数)", "エラー": "未知のキーはValueError", "補足": "キーはenc(text_encoder_id)・gain(text_gain)・hidden(policy_hidden)・tm(text_match)・attr(text_attr)・align(text_align)・iter(反復数)"}
+# {"責務": "'名前:キー=値,...' を設定JSONの辞書にする", "引数": "spec: 条件の文字列, base_weights: 既定の学習重み", "戻り値": "(名前, 設定dict, 反復数)", "エラー": "未知のキーはValueError", "補足": "キーはenc(text_encoder_id)・gain(text_gain)・hidden(policy_hidden)・ti(text_stage_interaction)・tm(text_match)・attr(text_attr)・align(text_align)・iter(反復数)"}
 def parse_spec(spec: str, base_weights: dict[str, float]) -> tuple[str, dict, int | None]:
     name, _, rest = spec.partition(":")
     config: dict = {}
@@ -29,6 +29,8 @@ def parse_spec(spec: str, base_weights: dict[str, float]) -> tuple[str, dict, in
             config["text_gain"] = float(value)
         elif key == "enc":
             config["text_encoder_id"] = value
+        elif key == "ti":
+            config["text_stage_interaction"] = value not in ("0", "false")
         elif key == "hidden":
             config["policy_hidden"] = int(value)
         elif key in REWARD_KEYS:
