@@ -190,6 +190,9 @@ class TrainConfig:
     policy_hidden: int = 0
     # text_conditionの倍率。1なら従来。単位ベクトルのtextは各画素特徴より小さく、方策がpromptを使わない対策(12.13)
     text_gain: float = 1.0
+    # 方策勾配の計算先。auto=CUDAがあればGPU(無ければtorchのCPU、torch無しならNumPy)。numpy=従来のサンプルごとのループ。
+    # 結果は数値誤差の範囲で同じなのでconfig_hashには入れない
+    update_device: str = "auto"
     # Trueならtextと工程one-hotの外積を特徴へ足す(工程ごとにtextの効きを変える。M5「textを使う」の改善案)。既定のFalseは従来どおり
     text_stage_interaction: bool = False
     # Trueなら工程ごとに筆の太さの範囲を絞る(ラフ・下塗りは太く、線・影・仕上げは細く)。既定のFalseは従来どおり
@@ -216,6 +219,8 @@ class TrainConfig:
         _require_finite("text_gain", self.text_gain)
         if self.text_gain <= 0:
             raise ValueError("text_gainは正の数にしてください")
+        if self.update_device not in ("auto", "cuda", "cpu", "numpy"):
+            raise ValueError("update_deviceはauto/cuda/cpu/numpyのどれかにしてください")
         if self.stroke_samples < 2:
             raise ValueError("stroke_samplesは2以上にしてください")
         # 型・範囲の検証はStrokeShapeが行う(整数でない値は上のループで拒否済み)。
@@ -266,6 +271,7 @@ class TrainConfig:
             del data["policy_hidden"]  # 線形は従来のconfig_hashを保つ
         if self.text_gain == 1.0:
             del data["text_gain"]  # 既定なら従来のconfig_hashを保つ
+        del data["update_device"]  # 計算先は結果を変えないのでハッシュに含めない
         if not self.text_stage_interaction:
             del data["text_stage_interaction"]  # 既定なら従来のconfig_hashを保つ
         if not self.size_stage_mask:
