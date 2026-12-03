@@ -74,4 +74,4 @@ def test_text_gain_scales_text_features_and_keeps_default_hash() -> None:
     assert boosted.config_hash() != TrainConfig().config_hash()
     with pytest.raises(ValueError):
         TrainConfig(text_gain=0.0)
-    assert build_features.__defaults__ == (1.0,)
+    assert build_features.__defaults__ == (1.0, False)

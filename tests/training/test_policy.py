@@ -311,3 +311,24 @@ def test_hidden_policy_has_own_version_and_default_config_hash_is_unchanged() ->
     assert TrainConfig(policy_hidden=6).to_dict()["policy_hidden"] == 6
     with pytest.raises(ValueError):
         TrainConfig(policy_hidden=-1)
+
+
+# {"責務": "text x 工程の外積特徴の次元・中身・既定の互換性を確かめる", "処理": ["1: 既定は従来の次元と同じ", "2: 有効時は末尾にtext(倍率後)と工程one-hotの外積が付く"], "引数": [], "戻り値": []}
+def test_text_stage_interaction_features() -> None:
+    from image_drawer.training.config import STAGE_IDS
+    from image_drawer.training.policy_features import feature_dim
+
+    observation, _c, _e = make_observation()
+    SIDE = int(round((observation.canvas_summary.size / 3) ** 0.5))
+    base = build_features(observation, 2.0)
+    with_ti = build_features(observation, 2.0, True)
+    text_dim = observation.text_condition.shape[0]
+    assert len(base) == feature_dim(text_dim, SIDE)
+    assert (
+        len(with_ti) == feature_dim(text_dim, SIDE, True) == len(base) + text_dim * len(STAGE_IDS)
+    )
+    assert np.array_equal(with_ti[: len(base)], base)
+    block = with_ti[len(base) :].reshape(len(STAGE_IDS), text_dim)
+    stage = STAGE_IDS.index(observation.stage_id)
+    assert np.allclose(block[stage], observation.text_condition * 2.0)
+    assert not np.any(np.delete(block, stage, axis=0))

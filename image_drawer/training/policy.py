@@ -207,7 +207,7 @@ class ParametricPolicy:
     def __init__(self, config: TrainConfig, text_dim: int, rng: np.random.Generator) -> None:
         self.config = config
         self.text_dim = text_dim
-        self.feature_dim = feature_dim(text_dim, config.summary_side)
+        self.feature_dim = feature_dim(text_dim, config.summary_side, config.text_stage_interaction)
         self.hidden = config.policy_hidden
         self.policy_version = MLP_POLICY_VERSION if self.hidden else POLICY_VERSION
         self.params: Params = init_params(
@@ -277,7 +277,9 @@ class ParametricPolicy:
     #   処理: [ 1: 特徴化 2: 種別をマスク付きsoftmaxでサンプル 3: 種別が使うheadだけサンプル 4: 変換 ]
     # }
     def act(self, observation: Observation, rng: np.random.Generator) -> PolicyDecision:
-        features = build_features(observation, self.config.text_gain)
+        features = build_features(
+            observation, self.config.text_gain, self.config.text_stage_interaction
+        )
         inputs, _hidden = self._expand(features)
         shape = self.config.stroke_shape
         kinds, layers = kind_mask(observation, shape), layer_mask(observation)
@@ -433,7 +435,9 @@ class RandomLegalPolicy:
         }
         fields = pick.get(kind, lambda: {})()
         choice = ActionChoice(kind_index, **fields)  # type: ignore[arg-type]
-        features = build_features(observation, self.config.text_gain)
+        features = build_features(
+            observation, self.config.text_gain, self.config.text_stage_interaction
+        )
         sample = PolicySample(features, observation.stage_id, kinds, layers, choice, prev_end)
         action = decode_action(
             choice,

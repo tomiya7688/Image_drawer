@@ -70,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="text_attr(promptが名指しした色の有無)の学習重み。0なら使わない")  # fmt: skip
     parser.add_argument("--text-gain", type=float, default=1.0,
                         help="text条件の倍率(1なら従来)")  # fmt: skip
+    parser.add_argument("--text-stage-interaction", action="store_true",
+                        help="textと工程one-hotの外積を特徴へ足す(M5改善案)")  # fmt: skip
     parser.add_argument("--policy-hidden", type=int, default=0,
                         help="方策の隠れ層の幅。0なら線形(従来)")  # fmt: skip
     args = parser.parse_args(argv)
@@ -83,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
                 "text_encoder_id": args.text_encoder, "curriculum": {"enabled": True}}  # fmt: skip
     if args.text_gain != 1.0:
         settings["text_gain"] = args.text_gain
+    if args.text_stage_interaction:
+        settings["text_stage_interaction"] = True
     if args.policy_hidden:
         settings["policy_hidden"] = args.policy_hidden
     if args.text_match_weight or args.text_attr_weight:
