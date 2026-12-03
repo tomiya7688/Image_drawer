@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
+import torch  # 未導入ならこのmoduleのimportがImportErrorになり、呼び出し側がNumPy版へ戻る
 from numpy.typing import NDArray
 
 from image_drawer.training.policy import TRUNK, ParametricPolicy, PolicySample, categorical_terms
@@ -22,7 +23,6 @@ from image_drawer.training.policy import TRUNK, ParametricPolicy, PolicySample, 
 #   エラー: [ ImportError: torch未導入, RuntimeError: cuda指定でCUDAが使えない, ValueError: 未知の値 ]
 # }
 def resolve_device(requested: str) -> str:
-    import torch
 
     if requested not in ("auto", "cuda", "cpu"):
         raise ValueError(f"deviceはauto/cuda/cpuのどれかです: {requested}")
@@ -52,7 +52,6 @@ def batched_policy_grads(
     entropy_weight: float,
     device: str = "auto",
 ) -> tuple[dict[str, NDArray[np.float64]], float]:
-    import torch
 
     dev = torch.device(resolve_device(device))
     f64 = torch.float64
