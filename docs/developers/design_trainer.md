@@ -860,3 +860,12 @@ text条件は単位ベクトルで、384次元に分かれて1次元あたり約
 結論: `text_align`を足しても、M5は通りませんでした。重みを上げるほどM5のマージンの平均は大きくなりますが、信頼区間の下限は負のまま広がり、M3・M4の改善は小さくなります。文章に合わせて描く方向へは動いていますが、このデータ量・この方策の容量（線形・8×8の観測・32px）では、絵の質を犠牲にしても、文章への一致を学べていません。1つの学習seed、held-out 8枚の測定です。
 
 したがって、報酬の改善だけでは足りないと考えます。方策が絵の中身を扱える規模と、人の練習に沿った学習の構造（[練習による上達の学習設計](design_practice_learning.md)）が必要です。
+
+### 12.15 方策勾配のGPU計算（update_device）
+
+方策の更新（`reinforce_update`）の勾配計算を、サンプルごとのNumPyループから、head単位の行列演算（PyTorch、float64）にまとめました（`image_drawer/training/policy_gpu.py`）。数式は`accumulate_log_prob_grad`・`accumulate_entropy_grad`と同じで、`tests/training/test_policy_gpu.py`で全head・隠れ層あり/なし・CPU/GPUについて一致を確認しています。
+
+- `update_device`（既定`auto`）: CUDAがあればGPU、無ければtorchのCPU、torch未導入ならNumPyのループへ戻ります。`numpy`でループ版を強制できます。結果は数値誤差の範囲で同じなので`config_hash`に入れません。
+- 測定（GTX 1080、150枚設定と同じ特徴次元、隠れ128、4000サンプル）: ループ16.5秒、GPU 0.36秒、torchのCPU 4.6秒。最大差は4.6e-13でした。
+- 範囲: 更新の勾配計算だけです。ロールアウトの描画エンジン（CPU処理が時間の大半）はまだGPUではありません。次の課題です。
+- 導入: `pip install -e .[train-gpu]`。GTX 1080（sm_61）はcu126版（`--index-url https://download.pytorch.org/whl/cu126`、torch 2.10.0+cu126で動作確認）が必要です。

@@ -6,10 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from image_drawer.training.config import TrainConfig
 from image_drawer.training.policy import DrawingPolicy, PolicySample
-from image_drawer.training.policy_params import AdamState
+from image_drawer.training.policy_params import AdamState, PolicyGrads
 from image_drawer.training.reward import TrialReward
 from image_drawer.training.rollout import Trial
 
@@ -86,6 +87,47 @@ def collect_batch(
 
 
 # {
+#   責務: [ _accumulate_grads: batch全体のlog pi勾配とエントロピー勾配をgradsへ足し、エントロピー合計を返す ]
+#   処理: [ ParametricPolicyでtorchが使えればGPU(policy_gpu)で一括計算、それ以外はサンプルごとのNumPyループ ]
+#   引数: [ policy, batch: (sample, G, stage), advantages, count: サンプル数, config, grads ]
+#   戻り値: [ entropy_total: 全カテゴリのエントロピー合計 ]
+#   補足: [ update_device=numpyなら常にループ。autoでtorchが無ければループへ戻る。cuda明示でCUDAが無ければ例外 ]
+# }
+def _accumulate_grads(
+    policy: DrawingPolicy,
+    batch: Sequence[tuple[PolicySample, float, str]],
+    advantages: NDArray[np.float64],
+    count: int,
+    config: TrainConfig,
+    grads: PolicyGrads,
+) -> float:
+    from image_drawer.training.policy import ParametricPolicy
+
+    if config.update_device != "numpy" and isinstance(policy, ParametricPolicy):
+        try:
+            from image_drawer.training.policy_gpu import batched_policy_grads
+        except ImportError:  # torch未導入(autoのときだけNumPyへ戻る)
+            if config.update_device != "auto":
+                raise
+        else:
+            arrays, entropy_total = batched_policy_grads(
+                policy,
+                [sample for sample, _g, _s in batch],
+                [float(a) / count for a in advantages],
+                config.entropy_coef / count,
+                config.update_device,
+            )
+            for name, array in arrays.items():
+                grads.arrays[name] += array
+            return entropy_total
+    entropy_total = 0.0
+    for (sample, _g, _stage), advantage in zip(batch, advantages):
+        policy.accumulate_log_prob_grad(sample, float(advantage) / count, grads)
+        entropy_total += policy.accumulate_entropy_grad(sample, config.entropy_coef / count, grads)
+    return entropy_total
+
+
+# {
 #   責務: [ reinforce_update: 方策勾配でpolicyを1回更新する ]
 #   処理: [
 #     1: 収益から工程別baselineを引いてAdvantageを作り、batch全体で標準化する
@@ -130,10 +172,7 @@ def reinforce_update(
 
     grads = policy.new_grads()
     count = len(batch)
-    entropy_total = 0.0
-    for (sample, _g, _stage), advantage in zip(batch, advantages):
-        policy.accumulate_log_prob_grad(sample, float(advantage) / count, grads)
-        entropy_total += policy.accumulate_entropy_grad(sample, config.entropy_coef / count, grads)
+    entropy_total = _accumulate_grads(policy, batch, advantages, count, config, grads)
     grad_norm = grads.clip(config.grad_clip_norm)
     deltas = adam.step(grads.arrays, config.learning_rate, config.adam_beta1, config.adam_beta2)
     policy.apply_update(deltas)
