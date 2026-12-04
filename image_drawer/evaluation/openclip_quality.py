@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,6 +12,8 @@ from image_drawer.core import Artifact, Score, ScoreSet
 
 if TYPE_CHECKING:
     from image_drawer.steps.base import StepContext
+
+logger = logging.getLogger(__name__)
 
 
 # {
@@ -57,10 +61,10 @@ def is_oom(torch, error: BaseException) -> bool:
 
 # {
 #   責務: [
-#     fallback_plan: OOM時に順に試す実行設定を作る
+#     build_fallback_plan: OOM時に順に試す実行設定を作る
 #   ]
 #   処理: [
-#     (device, fp16, バッチ大) を、バッチ半減→バッチ1→fp32→CPUの順で並べる。CPUはfp32で元のバッチ大
+#     (device, fp16, バッチ大) を、バッチ半減→バッチ1→CPUの順で並べる。精度は常にfp32(GTX 1080の実測でfp16は利点が無い)。CPUは元のバッチ大
 #   ]
 #   引数: [
 #     device: 最初のデバイス
@@ -70,19 +74,98 @@ def is_oom(torch, error: BaseException) -> bool:
 #     plan: (device, use_fp16, batch_size) の列
 #   ]
 # }
-def fallback_plan(device: str, batch_size: int) -> list[tuple[str, bool, int]]:
+def build_fallback_plan(device: str, batch_size: int) -> list[tuple[str, bool, int]]:
     if device != "cuda":
         return [(device, False, batch_size)]
     plan = []
     size = batch_size
     while True:
-        plan.append(("cuda", True, size))
+        plan.append(("cuda", False, size))
         if size == 1:
             break
         size = max(1, size // 2)
-    plan.append(("cuda", False, 1))
     plan.append(("cpu", False, batch_size))
     return plan
+
+
+# {
+#   責務: [
+#     LazyImages: 画像を使う分だけ読み込んで前処理する
+#   ]
+#   フィールド: [
+#     paths: 画像ファイルの場所の列
+#     preprocess: 白背景に合成したRGB画像をテンソルへ変える関数
+#     workers: 同時に読み込む画像数
+#   ]
+#   処理: [
+#     スライスで指定された範囲だけを読む。全画像のテンソルを同時にホストメモリへ置かない
+#   ]
+# }
+class LazyImages:
+    # {
+    #   責務: [
+    #     __init__: 画像の場所と前処理を保持する
+    #   ]
+    #   処理: [
+    #     ここでは画像を読まない
+    #   ]
+    #   引数: [
+    #     paths: 画像ファイルの場所の列
+    #     preprocess: 前処理の関数
+    #     workers: 同時に読み込む画像数。1以上
+    #   ]
+    #   戻り値: []
+    # }
+    def __init__(self, paths, preprocess, workers: int = 4) -> None:
+        self.paths = list(paths)
+        self.preprocess = preprocess
+        self.workers = workers
+
+    def __len__(self) -> int:
+        return len(self.paths)
+
+    # {
+    #   責務: [
+    #     load: 画像1枚を読んで前処理する
+    #   ]
+    #   処理: [
+    #     透過を持つ画像は白背景に合成する。透過の無い画像はRGBへの変換だけにする(結果は同じ)
+    #   ]
+    #   引数: [
+    #     path: 画像ファイルの場所
+    #   ]
+    #   戻り値: [
+    #     tensor: 前処理済み画像(CPU)
+    #   ]
+    # }
+    def load(self, path):
+        from PIL import Image
+
+        with Image.open(path) as image:
+            if image.has_transparency_data:
+                rgba = image.convert("RGBA")
+                background = Image.new("RGBA", rgba.size, "white")
+                background.alpha_composite(rgba)
+                return self.preprocess(background.convert("RGB"))
+            return self.preprocess(image.convert("RGB"))
+
+    # {
+    #   責務: [
+    #     __getitem__: 指定範囲の画像を読んで前処理する
+    #   ]
+    #   処理: [
+    #     複数のスレッドで読み込み、順序は保つ。読み込みが推論より遅く、GPUが待つため
+    #   ]
+    #   引数: [
+    #     window: 読み込む範囲のslice
+    #   ]
+    #   戻り値: [
+    #     tensors: 前処理済み画像(CPU)の列
+    #   ]
+    # }
+    def __getitem__(self, window: slice) -> list:
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            return list(pool.map(self.load, self.paths[window]))
 
 
 # {
@@ -95,7 +178,7 @@ def fallback_plan(device: str, batch_size: int) -> list[tuple[str, bool, int]]:
 #     batch_size: 画像のバッチ推論の大きさ
 #   ]
 #   処理: [
-#     画像と二つの文章のcosine類似度の差を候補ごとに返す。CUDAではfp16 autocastを使い、OOM時はバッチ縮小、fp32、CPUの順に戻す
+#     画像と二つの文章のcosine類似度の差を候補ごとに返す。CUDAではfp32で実行し、OOM時はバッチ縮小、CPUの順に戻す
 #   ]
 # }
 class OpenClipQualityEvaluator:
@@ -143,7 +226,7 @@ class OpenClipQualityEvaluator:
     #     model: OpenCLIPモデル
     #     tensors: 前処理済み画像(CPU, 3次元)の列
     #     text_tokens: 文章のトークン
-    #     setting: (device, use_fp16, バッチ大)
+    #     setting: (device, use_fp16, バッチ大)。use_fp16は実機の比較検証だけで真にする
     #   ]
     #   戻り値: [
     #     similarities: 候補ごとの(高品質, 低品質)類似度
@@ -154,6 +237,7 @@ class OpenClipQualityEvaluator:
     # }
     @staticmethod
     def _encode(torch, model, tensors, text_tokens, setting):
+        # 失敗後の再試行でも同じ入力になるよう、移動先と精度は設定だけで決める。
         device, use_fp16, batch_size = setting
         on_cuda = device == "cuda"
         model.to(device)
@@ -162,8 +246,10 @@ class OpenClipQualityEvaluator:
             torch.inference_mode(),
             torch.autocast(device_type="cuda", dtype=torch.float16, enabled=on_cuda and use_fp16),
         ):
+            # 文章の埋め込みは1回だけ作り、長さ1にそろえて全画像で使う。
             text = model.encode_text(text_tokens.to(device))
             text = text / text.norm(dim=-1, keepdim=True)
+            # 画像はバッチ単位で転送して推論する。得点の順序は候補の順序のまま。
             for start in range(0, len(tensors), batch_size):
                 batch = torch.stack(tensors[start : start + batch_size])
                 if on_cuda:
@@ -200,7 +286,6 @@ class OpenClipQualityEvaluator:
                 raise ValueError("OpenCLIP quality evaluation requires a local image file")
         import open_clip
         import torch
-        from PIL import Image
 
         # モデル重みは指定されたローカルファイルからだけ読み込む。
         model, _, preprocess = open_clip.create_model_and_transforms(
@@ -213,15 +298,9 @@ class OpenClipQualityEvaluator:
         model.eval()
         tokenizer = open_clip.get_tokenizer("ViT-B-32")
         text_tokens = tokenizer(list(self.prompts))
-        # 画像は透明部分を白背景に合成して前処理し、CPUテンソルにそろえる。
-        tensors = []
-        for candidate in candidates:
-            with Image.open(candidate.uri) as image:
-                rgba = image.convert("RGBA")
-                background = Image.new("RGBA", rgba.size, "white")
-                background.alpha_composite(rgba)
-                tensors.append(preprocess(background.convert("RGB")))
-        similarities = self._run_with_fallback(torch, model, tensors, text_tokens)
+        # 画像はバッチごとに読み込む。候補が多くてもホストメモリは増え続けない。
+        images = LazyImages((candidate.uri for candidate in candidates), preprocess)
+        similarities, execution = self._run_with_fallback(torch, model, images, text_tokens)
         scores = []
         for index, (candidate, (high, low)) in enumerate(zip(candidates, similarities)):
             scores.append(
@@ -240,24 +319,25 @@ class OpenClipQualityEvaluator:
             evaluator_version=self.version,
             candidate_artifact_ids=[candidate.id for candidate in candidates],
             scores=scores,
-            metadata={"prompts": list(self.prompts)},
+            metadata={"prompts": list(self.prompts), "execution": execution},
         )
 
     # {
     #   責務: [
-    #     _run_with_fallback: OOM時にバッチ縮小→fp32→CPUの順で再試行する
+    #     _run_with_fallback: OOM時にバッチ縮小→CPUの順で再試行する
     #   ]
     #   処理: [
-    #     fallback_planの設定を順に試す。OOM以外の例外はそのまま送出する
+    #     build_fallback_planの設定を順に試す。OOM以外の例外はそのまま送出する。縮小した場合は警告を記録する
     #   ]
     #   引数: [
     #     torch: torchモジュール
     #     model: OpenCLIPモデル
-    #     tensors: 前処理済み画像の列
+    #     tensors: 前処理済み画像の列(スライスで取り出せるもの)
     #     text_tokens: 文章のトークン
     #   ]
     #   戻り値: [
     #     similarities: 候補ごとの(高品質, 低品質)類似度
+    #     execution: 成功した設定と、それまでのOOM回数
     #   ]
     #   エラー: [
     #     RuntimeError: 全設定でOOMになった場合
@@ -265,16 +345,28 @@ class OpenClipQualityEvaluator:
     # }
     def _run_with_fallback(self, torch, model, tensors, text_tokens):
         device = resolve_device(torch, self.device)
-        last_error = None
-        for setting in fallback_plan(device, self.batch_size):
+        failures = 0
+        message = ""
+        for setting in build_fallback_plan(device, self.batch_size):
             try:
-                return self._encode(torch, model, tensors, text_tokens, setting)
+                similarities = self._encode(torch, model, tensors, text_tokens, setting)
             except Exception as error:
                 if not is_oom(torch, error):
                     raise
-                last_error = error
-                if setting[0] == "cuda":
-                    torch.cuda.empty_cache()
-        raise RuntimeError(
-            "OpenCLIP evaluation ran out of memory in every fallback"
-        ) from last_error
+                # 例外そのものは保持しない。tracebackが失敗したGPUテンソルを生かし続けるため。
+                message = str(error)
+            else:
+                execution = {
+                    "device": setting[0],
+                    "fp16": setting[1],
+                    "batch_size": setting[2],
+                    "oom_failures": failures,
+                }
+                if failures:
+                    logger.warning("OpenCLIP evaluation fell back after OOM: %s", execution)
+                return similarities, execution
+            # exceptを抜けてtracebackが解放された後で、GPUのキャッシュを返す。
+            failures += 1
+            if setting[0] == "cuda":
+                torch.cuda.empty_cache()
+        raise RuntimeError(f"OpenCLIP evaluation ran out of memory in every fallback: {message}")

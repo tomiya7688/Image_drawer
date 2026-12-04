@@ -160,7 +160,7 @@ class OpenClipQualityStep(Step):
         parameters={
             "weights_path": ParameterSpec(str, required=True),
             "device": ParameterSpec(str, default="auto", choices=("auto", "cuda", "cpu")),
-            "batch_size": ParameterSpec(int, default=16),
+            "batch_size": ParameterSpec(int, default=16, minimum=1),
         },
         capabilities=frozenset({"evaluation", "local-model"}),
     )
