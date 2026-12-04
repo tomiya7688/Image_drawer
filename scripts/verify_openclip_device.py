@@ -17,12 +17,17 @@ EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS = {"cpu_fp32": ("cpu", False), "cuda_fp32": ("cuda", False), "cuda_fp16": ("cuda", True)}
 
 
+# 2つの値の大小関係。小さいは-1、同点は0、大きいは1。
+def _order(left: float, right: float) -> int:
+    return (left > right) - (left < right)
+
+
 # {
 #   責務: [
 #     compare_scores: 基準の得点と比べた差と順位の一致を数える
 #   ]
 #   処理: [
-#     得点は高品質の類似度から低品質の類似度を引いた値。差の最大・平均と、全ペアのうち順序が同じ割合を返す
+#     得点は高品質の類似度から低品質の類似度を引いた値。差の最大・平均と、全ペアのうち大小関係(小さい・同点・大きい)が同じ割合を返す
 #   ]
 #   引数: [
 #     reference: 基準の得点の列(2件以上)
@@ -40,7 +45,7 @@ def compare_scores(reference: list[float], other: list[float]) -> dict:
         raise ValueError("compare_scores requires two score lists of the same length >= 2")
     diffs = [abs(a - b) for a, b in zip(reference, other)]
     pairs = [(i, j) for i in range(len(reference)) for j in range(i + 1, len(reference))]
-    same = sum((reference[i] > reference[j]) == (other[i] > other[j]) for i, j in pairs)
+    same = sum(_order(reference[i], reference[j]) == _order(other[i], other[j]) for i, j in pairs)
     return {
         "max_abs_diff": max(diffs),
         "mean_abs_diff": statistics.fmean(diffs),

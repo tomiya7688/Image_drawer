@@ -149,6 +149,9 @@ def test_compare_scores_counts_order_and_diff():
     result = compare_scores([0.0, 1.0, 2.0], [0.0, 2.0, 1.5])
     assert result["max_abs_diff"] == 1.0
     assert result["pair_order_agreement"] == pytest.approx(2 / 3)
+    # 同点と大小は別の関係。ペアの向きに依らず不一致になる。
+    for other in ([1.0, 0.0], [0.0, 1.0]):
+        assert compare_scores([0.0, 0.0], other)["pair_order_agreement"] == 0.0
     with pytest.raises(ValueError, match="same length"):
         compare_scores([0.0], [0.0])
 

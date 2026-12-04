@@ -29,8 +29,7 @@
 - 1回目の実行の後に、既定をfp32へ変え、画像の読み込みを並列にして、2回目を実行しました。
 
 ```text
-python scripts/verify_openclip_device.py --weights <重み> --images <画像フォルダ>
-  --n 128 --batch-size 16 --repeats 3 --out <出力.json>
+python scripts/verify_openclip_device.py --weights <重み> --images <画像フォルダ> --n 128 --batch-size 16 --repeats 3 --out <出力.json>
 ```
 
 ## 結果
