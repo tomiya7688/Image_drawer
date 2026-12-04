@@ -15,6 +15,7 @@ from PIL import Image
 
 from image_drawer.teacher import TeacherPainter
 from image_drawer.teacher.painter import STAGES
+from image_drawer.training.stroke_geometry import StrokeShape
 
 
 # {"責務": "見本との平均絶対差(0〜1)", "引数": "image: 画像, ref: 見本", "戻り値": "小さいほど近い"}
@@ -45,7 +46,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--semantic", action="store_true", help="SigLIP2の意味的類似度も測る(重みが必要)"
     )
+    ap.add_argument("--grid", type=int, help="指定すると、筆を行動符号(格子G)へ量子化して描く")
+    ap.add_argument(
+        "--lengths", default="1,2,3,5,8,13", help="量子化の長さ段階(格子単位、カンマ区切り)"
+    )
+    ap.add_argument("--segments", type=int, default=4, help="量子化の1筆あたりの最大線分数K")
     args = ap.parse_args(argv)
+    shape = (
+        StrokeShape(args.grid, args.segments, tuple(int(n) for n in args.lengths.split(",")))
+        if args.grid
+        else None
+    )
     rng = random.Random(0)
     files = rng.sample(sorted(glob.glob(args.images)), args.n)
     rows, stage_mae = [], {s: [] for s in STAGES}
@@ -58,8 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     semantic: list[tuple[float, float, float]] = []
     for index, path in enumerate(files):
         image = Image.open(path).convert("RGB")
-        result = TeacherPainter(args.side).paint(image)
-        again = TeacherPainter(args.side).paint(image)
+        result = TeacherPainter(args.side, stroke_shape=shape).paint(image)
+        again = TeacherPainter(args.side, stroke_shape=shape).paint(image)
         digest = lambda r: hashlib.sha256(
             json.dumps([[a.type, a.payload] for a in r.actions], sort_keys=True).encode()
             + r.image.tobytes()
