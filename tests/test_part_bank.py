@@ -14,8 +14,12 @@ from PIL import Image
 
 from image_drawer.core import Part, SourceImage
 from image_drawer.part_bank import (
-    IngestReport, ProvenanceConflict, Region, SQLitePartRepository,
-    WholeImageExtractor, ingest_directory,
+    IngestReport,
+    ProvenanceConflict,
+    Region,
+    SQLitePartRepository,
+    WholeImageExtractor,
+    ingest_directory,
 )
 from image_drawer.part_bank.cli import main
 
@@ -34,10 +38,16 @@ def test_ingest_persists_images_models_and_provenance(directories):
     source, bank = directories
     (source / "nested").mkdir()
     shutil.copyfile(FIXTURES / "gray.ppm", source / "nested" / "gray.PPM")
-    report = ingest_directory(source, bank, dataset="fixture", split="train",
-                              provenance={"license": "test-only", "group": "a"})
-    assert report.to_dict() == dict(processed=2, skipped=0, sources_added=2,
-                                    parts_added=2, duplicates=0, errors=[])
+    report = ingest_directory(
+        source,
+        bank,
+        dataset="fixture",
+        split="train",
+        provenance={"license": "test-only", "group": "a"},
+    )
+    assert report.to_dict() == dict(
+        processed=2, skipped=0, sources_added=2, parts_added=2, duplicates=0, errors=[]
+    )
     assert IngestReport.from_json(report.to_json()) == report
     with SQLitePartRepository(bank / "metadata.sqlite3") as repo:
         assert len(repo.list_sources()) == len(repo.list_parts()) == 2
@@ -54,7 +64,10 @@ def test_ingest_persists_images_models_and_provenance(directories):
             assert repo.origins(original.id)[0]["provenance"]["license"] == "test-only"
             raw = (bank / original.uri).read_bytes()
             assert original.checksum == "sha256:" + hashlib.sha256(raw).hexdigest()
-            with Image.open(bank / original.uri) as before, Image.open(bank / part.crop_uri) as after:
+            with (
+                Image.open(bank / original.uri) as before,
+                Image.open(bank / part.crop_uri) as after,
+            ):
                 assert after.mode == "RGBA"
                 assert after.size == before.size
                 assert after.tobytes() == before.convert("RGBA").tobytes()
@@ -80,8 +93,10 @@ def test_ids_are_stable_across_bank_locations(directories, tmp_path):
     other = tmp_path / "other-bank"
     for target in (bank, other):
         ingest_directory(source, target, dataset="fixture")
-    with SQLitePartRepository(bank / "metadata.sqlite3") as a, \
-            SQLitePartRepository(other / "metadata.sqlite3") as b:
+    with (
+        SQLitePartRepository(bank / "metadata.sqlite3") as a,
+        SQLitePartRepository(other / "metadata.sqlite3") as b,
+    ):
         assert a.list_sources() == b.list_sources()
         assert a.list_parts() == b.list_parts()
 
@@ -98,7 +113,9 @@ def test_missing_crop_is_repaired_on_rerun(directories):
     assert path.read_bytes() == expected
 
 
-@pytest.mark.parametrize("dataset,split", [("fixture", "test"), ("other", "train"), ("fixture", None)])
+@pytest.mark.parametrize(
+    "dataset,split", [("fixture", "test"), ("other", "train"), ("fixture", None)]
+)
 def test_dedup_rejects_dataset_and_split_conflicts(directories, dataset, split):
     source, bank = directories
     ingest_directory(source, bank, dataset="fixture", split="train")
@@ -185,18 +202,30 @@ def test_multipage_is_rejected_instead_of_silently_using_first_frame(directories
     assert "multipage" in report.errors[0].message
 
 
+# {"責務": "取り込みがシンボリックリンクを辿らないことを確かめる", "処理": ["リンクを作る権限がないWindows(WinError 1314)では理由を出して飛ばす。LinuxのCIでは必ず実行する"], "引数": ["directories: 入力と保存先"], "戻り値": []}
 def test_symlinks_are_not_followed(directories):
     source, bank = directories
-    (source / "alias.ppm").symlink_to(source / "palette.ppm")
-    (source / "loop").symlink_to(source, target_is_directory=True)
+    try:
+        (source / "alias.ppm").symlink_to(source / "palette.ppm")
+        (source / "loop").symlink_to(source, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("このWindowsユーザーにはシンボリックリンクの作成権限がありません")
     report = ingest_directory(source, bank, dataset="fixture")
     assert report.processed == 1 and report.skipped == 1
 
 
-@pytest.mark.parametrize("options", [
-    {"dataset": ""}, {"split": "dev"}, {"max_pixels": 0},
-    {"max_file_bytes": True}, {"provenance": []},
-])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"dataset": ""},
+        {"split": "dev"},
+        {"max_pixels": 0},
+        {"max_file_bytes": True},
+        {"provenance": []},
+    ],
+)
 def test_invalid_settings_do_not_create_bank(directories, options):
     source, bank = directories
     with pytest.raises(ValueError):
@@ -216,8 +245,10 @@ def test_missing_input_and_overlapping_paths_are_rejected(directories):
 def test_extractor_is_replaceable_and_versioned(directories):
     class LeftPixel:
         method, version = "left_pixel", "1"
+
         def extract(self, source, image):
             return [Region((0, 0, 1, 1), "pixel")]
+
     source, bank = directories
     ingest_directory(source, bank, dataset="fixture")
     report = ingest_directory(source, bank, dataset="fixture", extractor=LeftPixel())
@@ -228,8 +259,9 @@ def test_extractor_is_replaceable_and_versioned(directories):
         assert len(parts) == 2 and pixel.bbox == (0, 0, 1, 1)
         with Image.open(bank / pixel.crop_uri) as crop:
             assert crop.getpixel((0, 0)) == (255, 0, 0, 255)
-    report = ingest_directory(source, bank, dataset="fixture",
-                              extractor=replace(WholeImageExtractor(), version="2"))
+    report = ingest_directory(
+        source, bank, dataset="fixture", extractor=replace(WholeImageExtractor(), version="2")
+    )
     assert report.parts_added == 1
 
 
@@ -237,8 +269,10 @@ def test_extractor_is_replaceable_and_versioned(directories):
 def test_bad_extraction_does_not_register_partial_records(directories, bbox):
     class Bad:
         method, version = "bad", "1"
+
         def extract(self, source, image):
             return [Region((0, 0, 1, 1)), Region(bbox)]
+
     source, bank = directories
     report = ingest_directory(source, bank, dataset="fixture", extractor=Bad())
     assert len(report.errors) == 1
@@ -249,9 +283,11 @@ def test_bad_extraction_does_not_register_partial_records(directories, bbox):
 def test_extractor_failure_is_retryable(directories):
     class Broken:
         method, version = "broken", "1"
+
         def extract(self, source, image):
             yield Region((0, 0, 1, 1))
             raise RuntimeError("extractor failed")
+
     source, bank = directories
     report = ingest_directory(source, bank, dataset="fixture", extractor=Broken())
     assert report.errors[0].error_type == "RuntimeError"
@@ -297,7 +333,8 @@ def test_cli_json_and_exit_codes(directories, capsys):
     (source / "bad.png").write_bytes(b"broken")
     assert main(args) == 1
     assert len(json.loads(capsys.readouterr().out)["errors"]) == 1
-    assert main(["ingest", str(source / "missing"), "--bank", str(bank),
-                 "--dataset", "fixture"]) == 2
+    assert (
+        main(["ingest", str(source / "missing"), "--bank", str(bank), "--dataset", "fixture"]) == 2
+    )
     captured = capsys.readouterr()
     assert captured.out == "" and "does not exist" in captured.err
