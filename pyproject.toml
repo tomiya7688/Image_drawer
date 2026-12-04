@@ -56,7 +56,11 @@ markers = ["training_experiment: 数十分かかる学習実験。IMAGE_DRAWER_T
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-extend-exclude = ["data", "models", "reports", "artifacts", "datasets", "vendor", "tests/fixtures"]
+# .claudeとtools/check_*.pyは全リポジトリ共通の配布物。配布元と同じ内容を保つため整形しない。
+extend-exclude = [
+  "data", "models", "reports", "artifacts", "datasets", "vendor", "tests/fixtures",
+  ".claude", "tools/check_docs.py", "tools/check_links.py",
+]
 
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F82"]
