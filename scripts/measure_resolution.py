@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
+from image_drawer.dataset.normalize import EXTENSIONS, load_normalized
 from image_drawer.drawing import DrawingAction, Engine
 from image_drawer.drawing.catalog import BrushCatalog, default_catalog
 from image_drawer.drawing.stage import Budget, judge_style_intent
@@ -25,7 +26,6 @@ from image_drawer.teacher import TeacherPainter
 from image_drawer.teacher.painter import SIZE_PX, size_level
 
 RULES = ("fixed", "nearest_level", "proportional")
-SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
 
 # {
@@ -90,7 +90,8 @@ def shrunk_mae(large: NDArray[np.uint8], base: NDArray[np.uint8]) -> float:
 
 # {
 #   責務: [ main: 実画像を抽出して、倍率と太さの規則ごとの差を測る ]
-#   処理: [ 1: 引数と画像数を検査する 2: 抽出した画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
+#   処理: [ 1: 引数、描画できる大きさ、画像数を検査する 2: 抽出した画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
+#   エラー: [ 再生でActionが拒否された場合と、等倍の再生が一致しない場合はRuntimeError ]
 #   引数: [ argv: コマンド引数 ]
 #   戻り値: [ code: 終了コード ]
 #   副作用: [ --outへ集計値を書く(画像は保存しない) ]
@@ -108,14 +109,21 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--nと--sideは1以上にしてください")
     if min(args.factors) < 2 or len(set(args.factors)) != len(args.factors):
         ap.error("--factorsは重複のない2以上の整数にしてください")
-    files = sorted(p for p in args.images.rglob("*") if p.suffix.lower() in SUFFIXES)
+    try:
+        # 描画器の上限(キャンバス・層の面積)と、教師描画器が扱える一辺かを、画像を読む前に確かめる
+        for k in args.factors:
+            replay([], args.side, k, "fixed")
+        TeacherPainter(args.side).paint(np.full((args.side, args.side, 3), 255, dtype=np.uint8))
+    except ValueError as error:
+        ap.error(f"この--sideと--factorsは使えません: {error}")
+    files = sorted(p for p in args.images.rglob("*") if p.suffix.lower() in EXTENSIONS)
     if len(files) < args.n:
         ap.error(f"画像が足りません: {len(files)}枚 < --n {args.n}")
     random.Random(args.seed).shuffle(files)
     rows: dict = {f"x{k}/{rule}": [] for k in args.factors for rule in RULES}
     white = []
     for index, path in enumerate(files[: args.n]):
-        result = TeacherPainter(args.side).paint(Image.open(path).convert("RGB"))
+        result = TeacherPainter(args.side).paint(load_normalized(path))
         base, rejected = replay(result.actions, args.side, 1, "fixed")
         if rejected or not np.array_equal(base, result.image):
             raise RuntimeError("等倍の再生が教師の絵と一致しません")
@@ -123,7 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         for k in args.factors:
             for rule in RULES:
                 large, rejected = replay(result.actions, args.side, k, rule)
-                rows[f"x{k}/{rule}"].append((shrunk_mae(large, base), rejected))
+                if rejected:
+                    # 一部が欠けた再生は同じ絵の比較にならないため、集計しない
+                    raise RuntimeError(f"{rule}のx{k}で{rejected}個のActionが拒否されました")
+                rows[f"x{k}/{rule}"].append(shrunk_mae(large, base))
         print(f"{index + 1}/{args.n}", flush=True)
     report = {
         "n": len(white),
@@ -132,9 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         "white_mae": statistics.mean(white),
         "results": {
             name: {
-                "mae": statistics.mean(m for m, _ in values),
-                "mae_max": max(m for m, _ in values),
-                "rejected": statistics.mean(r for _, r in values),
+                "mae": statistics.mean(values),
+                "mae_max": max(values),
             }
             for name, values in rows.items()
         },
