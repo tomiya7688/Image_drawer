@@ -166,3 +166,31 @@ def test_parallel_loading_keeps_order(tmp_path):
         paths.append(str(path))
     images = LazyImages(paths, lambda picture: picture.getpixel((0, 0)), workers=4)
     assert images[0:8] == [(index, 0, 0) for index in range(8)]
+
+
+# CPUでの推論はCUDAのautocastを作らない(CPU版のtorchでも動く)。
+def test_cpu_encode_does_not_touch_cuda_autocast():
+    torch = pytest.importorskip("torch")
+
+    class Model:
+        def to(self, _device):
+            return self
+
+        def encode_text(self, tokens):
+            return tokens
+
+        def encode_image(self, batch):
+            return batch
+
+    class NoAutocast:
+        def __getattr__(self, name):
+            if name == "autocast":
+                raise AssertionError("autocast must not be used on CPU")
+            return getattr(torch, name)
+
+    tokens = torch.eye(2)
+    images = [torch.tensor([1.0, 0.0]), torch.tensor([0.0, 1.0])]
+    result = OpenClipQualityEvaluator._encode(
+        NoAutocast(), Model(), images, tokens, ("cpu", False, 1)
+    )
+    assert result == [(1.0, 0.0), (0.0, 1.0)]

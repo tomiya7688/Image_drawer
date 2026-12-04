@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -242,10 +243,13 @@ class OpenClipQualityEvaluator:
         on_cuda = device == "cuda"
         model.to(device)
         results = []
-        with (
-            torch.inference_mode(),
-            torch.autocast(device_type="cuda", dtype=torch.float16, enabled=on_cuda and use_fp16),
-        ):
+        # autocastはCUDAでfp16を比較するときだけ作る。CPU版のtorchではCUDAの機能に触れない。
+        precision = (
+            torch.autocast(device_type="cuda", dtype=torch.float16)
+            if on_cuda and use_fp16
+            else nullcontext()
+        )
+        with torch.inference_mode(), precision:
             # 文章の埋め込みは1回だけ作り、長さ1にそろえて全画像で使う。
             text = model.encode_text(text_tokens.to(device))
             text = text / text.norm(dim=-1, keepdim=True)
