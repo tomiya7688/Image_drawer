@@ -158,6 +158,18 @@ S2の既存の契約は変更しません。次を**任意の追加**として�
 | #78の`image-drawer-preprocess` | 1枚の診断用。設定とモデルの動作確認に使う。Datasetを更新しない |
 | #78の`ImagePromptPipeline`、`TaggingPipeline`、検証、正規化、整形 | 抽出ロジックの本体 |
 
+### 4.6 読み出し側の強化（baseline抽出器と作者prompt）
+
+学習側の読み出しが弱いと、後段のencoderや方策を強くしても条件が情報を持たないままです。モデルを入手せずにできる範囲で、次を行います。
+
+| 項目 | 内容 |
+| --- | --- |
+| 画素統計の語 | `image_stats.describe_image`が、明暗・上下左右の明るさの差・彩度・コントラスト・主体の位置（重心）・細部の多さを短い日本語の語にします。baselineのタグ（`color-layout-tags` v2）と説明文（`color-layout-caption` v2）が使います。語は`attribute-lexicon-v1`の属性（上・下・左・右・中央・明るい・暗い・シンプル）と対応します |
+| 重複の除去 | `build_prompt`は、説明文に既に含まれるタグを足しません。以前は「横長の画像（横長、明るい、赤、白）」のように同じ語が繰り返されていました。`prompt-builder-v1`の名前は変えていませんが、出力は変わります。promptは抽出結果のキャッシュの外で組み立てるため、`cache_key`は抽出器のversionの変更で変わります |
+| 作者prompt | `source_prompt.read_source_prompt`が、元画像と同じ名前の`.txt`・`.caption`、PNGの`parameters`（A1111形式、`Negative prompt`と設定値は除く）、`prompt`（ComfyUI形式、サンプラーのpositive入力が指す`CLIPTextEncode`の文）を読みます。読むのはpromptの文だけで、seed・モデル名・パス・EXIFの位置情報や機器情報は読みません。1000文字までです |
+| 学習用promptへの反映 | 作者promptがあれば、`作者prompt。画像から数えた説明文`の順に並べます。出どころは`TrainingImage.source_prompt`・`source_origin`（任意の項目、空なら`dataset_hash`の計算から除く）に残し、再登録時は元画像側に無くても前回の値を引き継ぎます |
+| 限界 | 画素統計は主題・画風を表せません。作者promptが無い画像では、写実的な被写体の内容は読み出せません。意味を読むには、`prompting`のタガー・キャプショナー（JoyCaptionなど）を接続し、モデルの入手の許可が別に必要です |
+
 ## 5. 廃止するもの・変更するもの
 
 | 対象 | 扱い | 時期 |

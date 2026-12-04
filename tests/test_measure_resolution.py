@@ -1,0 +1,64 @@
+"""S-0の再生(座標のk倍と太さの規則)の試験。"""
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("PIL")
+
+from PIL import Image  # noqa: E402
+
+from image_drawer.teacher import TeacherPainter  # noqa: E402
+
+_SPEC = importlib.util.spec_from_file_location(
+    "measure_resolution", Path(__file__).parents[1] / "scripts" / "measure_resolution.py"
+)
+measure_resolution = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(measure_resolution)
+
+
+# {"責務": "座標のk倍が画素中心を保ち端を越えないことを確かめる", "処理": ["代表値を照合する"], "引数": [], "戻り値": []}
+def test_scale_q8_keeps_pixel_centres_and_clips():
+    assert measure_resolution.scale_q8(256, 2, 8) == 640  # 画素1の中心は2倍で画素2.5
+    assert measure_resolution.scale_q8(0, 4, 8) == 384
+    assert measure_resolution.scale_q8(7 * 256, 2, 8) <= 15 * 256
+
+
+# {"責務": "等倍の再生の一致と、比例の規則の差が小さいことを確かめる", "処理": ["小さい絵を教師で描き、再生して比べる"], "引数": [], "戻り値": []}
+def test_replay_identity_and_proportional_is_closest():
+    pixels = np.full((16, 16, 3), 255, dtype=np.uint8)
+    pixels[4:12, 4:12] = (200, 30, 30)
+    result = TeacherPainter(16).paint(pixels)
+    base, rejected = measure_resolution.replay(result.actions, 16, 1, "fixed")
+    assert rejected == 0
+    assert np.array_equal(base, result.image)
+    errors = {}
+    for rule in ("fixed", "proportional"):
+        large, _ = measure_resolution.replay(result.actions, 16, 4, rule)
+        assert large.shape == (64, 64, 3)
+        errors[rule] = measure_resolution.shrunk_mae(large, base)
+    assert errors["proportional"] < errors["fixed"]
+
+
+# {"責務": "不正な引数と画像の不足を、出力を書かずに拒否することを確かめる", "処理": ["画像のある場所で不正な引数を渡し、理由の文を照合する"], "引数": ["extra: 追加の引数", "message: 期待する理由", "images: 置く画像の数"], "戻り値": []}
+@pytest.mark.parametrize(
+    ("extra", "message", "images"),
+    [
+        (["--n", "0"], "--nと--side", 1),
+        (["--factors", "1"], "--factors", 1),
+        (["--factors", "2", "2"], "--factors", 1),
+        (["--side", "65"], "使えません", 1),
+        (["--side", "512", "--factors", "4"], "使えません", 1),
+        ([], "画像が足りません", 0),
+    ],
+)
+def test_main_rejects_bad_arguments_and_missing_images(tmp_path, capsys, extra, message, images):
+    for index in range(images):
+        Image.new("RGB", (8, 8)).save(tmp_path / f"{index}.png")
+    argv = ["--images", str(tmp_path), "--out", str(tmp_path / "out.json"), "--n", "1", *extra]
+    with pytest.raises(SystemExit):
+        measure_resolution.main(argv)
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "out.json").exists()

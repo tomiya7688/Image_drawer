@@ -106,6 +106,7 @@ class Trainer:
         features = [(pi.prompt, self._target_features(t)) for pi, t in samples]
         for sample_index, (policy_input, target) in enumerate(samples):
             contrast = [f for prompt, f in features if prompt != policy_input.prompt]
+            contrast_prompts = [prompt for prompt, _ in features if prompt != policy_input.prompt]
             for seed_index in range(self.config.seeds_per_image):
                 seed = derive_seed(
                     self.config.master_seed, STREAM_TRIAL, iteration, sample_index, seed_index
@@ -117,7 +118,11 @@ class Trainer:
                 trials.append(trial)
                 rewards.append(
                     self.evaluator.evaluate_trial(
-                        trial, self._target_features(target), policy_input.prompt, contrast
+                        trial,
+                        self._target_features(target),
+                        policy_input.prompt,
+                        contrast,
+                        contrast_prompts,
                     )
                 )
         return TrainingRollout(f"rollout-{iteration}", iteration, tuple(trials), tuple(rewards))

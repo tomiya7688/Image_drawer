@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from image_drawer.dataset import RewardTarget
 from image_drawer.training.config import REWARD_COMPONENTS, RewardConfig
+from image_drawer.training.prompt_reward import color_adherence
 from image_drawer.training.reward_features import (
     REWARD_IMPL_VERSION,
     composite_over_white,
@@ -99,6 +100,7 @@ class RewardEvaluator:
         self.canvas_side = canvas_side
         self.spec = spec or default_stage_reward_spec()
         self.calls = 0
+        self.semantic = None  # text_alignの重み>0のとき、初回の採点でSigLIP2を読み込む
 
     # {
     #   責務: [ prepare_target: 目標画像を読み、canvas_sideへ縮小して保持する(ファイルは1回だけ読む) ]
@@ -142,6 +144,17 @@ class RewardEvaluator:
         return float(sum(weights[name] * scores[name] for name in weights))
 
     # {
+    #   責務: [ _semantic: 文章と絵の一致を測るスコアラーを、初回だけ読み込んで返す ]
+    #   エラー: [ FileNotFoundError: 重みが無い場合 ]
+    # }
+    def _semantic(self):
+        if self.semantic is None:
+            from image_drawer.training.perceptual import SigLIPAlignScorer
+
+            self.semantic = SigLIPAlignScorer(self.config.semantic_model_dir)
+        return self.semantic
+
+    # {
     #   責務: [ _make: 成分から重み合成したtotal付きのRewardBreakdownを作る ]
     # }
     def _make(self, stage_id: str, kind: BreakdownKind, attempt: int, level: _Level | None,
@@ -180,6 +193,7 @@ class RewardEvaluator:
         target: TargetFeatures,
         training_prompt: str,
         contrast_targets: Sequence[TargetFeatures] = (),
+        contrast_prompts: Sequence[str] = (),
     ) -> TrialReward:
         self.calls += 1
         side = self.canvas_side
@@ -217,9 +231,15 @@ class RewardEvaluator:
                 kind: BreakdownKind = "boundary"
                 bonus = 0.0
                 text_match = 0.0
+                text_attr = 0.0
+                text_align = 0.0
                 if new_stage == "finish" and trial.end_reason == "finish":
                     final_quality = self.final_quality(rgb, target)
                     kind, bonus = "final", self.config.final_bonus_scale * final_quality
+                    # promptが名指しした色の有無(目標画像を使わない)
+                    text_attr = color_adherence(rgb, training_prompt)
+                    if self.config.training_weights.get("text_align", 0.0) > 0:
+                        text_align = self._semantic().align(rgb, training_prompt, contrast_prompts)
                     if contrast_targets:
                         # 別promptの目標との類似度の平均を引き、promptに固有な部分だけを残す
                         others = [self.final_quality(rgb, other) for other in contrast_targets]
@@ -235,6 +255,8 @@ class RewardEvaluator:
                         action_cost=-cost,
                         final_bonus=bonus,
                         text_match=text_match,
+                        text_attr=text_attr,
+                        text_align=text_align,
                         shape=new_level.shape,
                     )  # fmt: skip
                 )

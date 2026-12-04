@@ -41,6 +41,45 @@ class PixelBuffer:
         self.data[offset : offset + 4] = bytes(out)
 
     # {
+    #   責務: [ paint_over_many: paint_overを画素の配列へ一括で行う(1画素ずつ適用した結果と同一) ]
+    #   引数: [ xs: 列の配列, ys: 行の配列(組は重複しない), rgb: 色, alphas: 0..255の配列 ]
+    # }
+    def paint_over_many(self, xs, ys, rgb: tuple[int, int, int], alphas) -> None:
+        import numpy as np
+
+        view = np.frombuffer(self.data, dtype=np.uint8).reshape(-1, 4)
+        index = ys * self.width + xs
+        dest = view[index].astype(np.int64)
+        sa, da = alphas.astype(np.int64), dest[:, 3]
+        denominator = 255 * sa + da * (255 - sa)
+        safe = np.where(denominator == 0, 1, denominator)
+        color = np.array(rgb, dtype=np.int64)[None, :]
+        channels = (
+            2 * (color * (sa * 255)[:, None] + dest[:, :3] * (da * (255 - sa))[:, None])
+            + safe[:, None]
+        ) // (2 * safe[:, None])
+        alpha = (2 * denominator + 255) // (2 * 255)
+        out = np.concatenate([channels, alpha[:, None]], axis=1)
+        out[denominator == 0] = 0
+        view[index] = out.astype(np.uint8)
+
+    # {
+    #   責務: [ erase_alpha_many: erase_alphaを画素の配列へ一括で行う(1画素ずつ適用した結果と同一) ]
+    #   引数: [ xs: 列の配列, ys: 行の配列(組は重複しない), alphas: 消去の強さ0..255の配列 ]
+    # }
+    def erase_alpha_many(self, xs, ys, alphas) -> None:
+        import numpy as np
+
+        view = np.frombuffer(self.data, dtype=np.uint8).reshape(-1, 4)
+        index = ys * self.width + xs
+        dest_alpha = view[index][:, 3].astype(np.int64)
+        remaining = (2 * dest_alpha * (255 - alphas.astype(np.int64)) + 255) // (2 * 255)
+        pixels = view[index]
+        pixels[:, 3] = remaining.astype(np.uint8)
+        pixels[remaining == 0] = 0
+        view[index] = pixels
+
+    # {
     #   責務: [ clear_pixel: 画素1個を完全な透明 [0,0,0,0] へ置換する ]
     #   引数: [ x: 列, y: 行 ]
     # }
@@ -117,6 +156,44 @@ def over_rgba(
 #   ]
 # }
 def composite_on_white(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    # NumPyは呼ばれた時に初めて読む(stageパッケージのimport時にはnumpyを読み込まない契約を守る)。無ければ純Python
+    try:
+        import numpy  # noqa: F401
+    except ImportError:  # pragma: no cover
+        return _composite_on_white_python(buffers, width, height)
+    return _composite_on_white_numpy(buffers, width, height)
+
+
+# {
+#   責務: [ _composite_on_white_numpy: composite_on_whiteと同じ整数式をNumPyで一括計算する(結果はバイト単位で同一) ]
+#   処理: [ 1: 白で初期化 2: レイヤーごとにalpha>0の画素だけ、over_rgbaと同じ式を整数配列で適用 ]
+#   引数: [ buffers: 下から上の画素バッファ, width: 幅, height: 高さ ]
+#   戻り値: [ rgba: 行優先のRGBAバイト列 ]
+#   補足: [ 中間値は最大でも約6.6e7でint64に収まる。画素ごとのPython処理(学習ロールアウトの約半分を占めた)を置き換える ]
+# }
+def _composite_on_white_numpy(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
+    import numpy as _np
+
+    out = _np.full((width * height, 4), 255, dtype=_np.int64)
+    for buffer in buffers:
+        src = _np.frombuffer(bytes(buffer.data), dtype=_np.uint8).reshape(-1, 4).astype(_np.int64)
+        live = src[:, 3] != 0
+        if not live.any():
+            continue
+        s = src[live]
+        d = out[live]
+        sa, da = s[:, 3], d[:, 3]
+        denominator = 255 * sa + da * (255 - sa)  # live画素ではsa>0なので0にならない
+        colors = (
+            2 * (s[:, :3] * sa[:, None] * 255 + d[:, :3] * (da * (255 - sa))[:, None])
+            + denominator[:, None]
+        ) // (2 * denominator[:, None])
+        alpha = (2 * denominator + 255) // (2 * 255)
+        out[live] = _np.concatenate([colors, alpha[:, None]], axis=1)
+    return out.astype(_np.uint8).tobytes()
+
+
+def _composite_on_white_python(buffers: list[PixelBuffer], width: int, height: int) -> bytes:
     output = bytearray(b"\xff" * (width * height * 4))
     for buffer in buffers:
         source = buffer.data

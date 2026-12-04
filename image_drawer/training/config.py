@@ -27,6 +27,8 @@ REWARD_COMPONENTS: tuple[str, ...] = (
     "color",
     "perceptual",
     "text_match",
+    "text_attr",
+    "text_align",
     "progress",
     "action_cost",
     "final_bonus",
@@ -35,7 +37,9 @@ REWARD_COMPONENTS: tuple[str, ...] = (
 
 # 記録・評価だけに使い、更新には使わない成分(重み0)。outline/color/perceptualは
 # progress(potentialの差)を特徴群で分解した記録で、学習はprogressで行う(二重計上しない)。
-_RECORD_ONLY_COMPONENTS = frozenset({"shape", "outline", "color", "perceptual", "text_match"})
+_RECORD_ONLY_COMPONENTS = frozenset(
+    {"shape", "outline", "color", "perceptual", "text_match", "text_attr", "text_align"}
+)
 
 
 # {
@@ -63,6 +67,7 @@ class RewardConfig:
     action_cost_scale: float = 0.05
     final_bonus_scale: float = 2.0
     failure_penalty: float = -1.0
+    semantic_model_dir: str = "models/siglip2-base"  # text_alignの重み>0のときに読むSigLIP2の場所
 
     # {
     #   責務: [__post_init__: 成分名・重み・係数の範囲を検証する]
@@ -183,6 +188,15 @@ class TrainConfig:
     summary_side: int = 8
     # 0なら線形(従来)。1以上なら特徴からtanhの隠れ層(この幅)を作り、特徴と連結して各headへ渡す。
     policy_hidden: int = 0
+    # text_conditionの倍率。1なら従来。単位ベクトルのtextは各画素特徴より小さく、方策がpromptを使わない対策(12.13)
+    text_gain: float = 1.0
+    # 方策勾配の計算先。auto=CUDAがあればGPU(無ければtorchのCPU、torch無しならNumPy)。numpy=従来のサンプルごとのループ。
+    # 結果は数値誤差の範囲で同じなのでconfig_hashには入れない
+    update_device: str = "auto"
+    # Trueならtextと工程one-hotの外積を特徴へ足す(工程ごとにtextの効きを変える。M5「textを使う」の改善案)。既定のFalseは従来どおり
+    text_stage_interaction: bool = False
+    # Trueなら工程ごとに筆の太さの範囲を絞る(ラフ・下塗りは太く、線・影・仕上げは細く)。既定のFalseは従来どおり
+    size_stage_mask: bool = False
     reward: RewardConfig = field(default_factory=RewardConfig)
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
 
@@ -202,6 +216,11 @@ class TrainConfig:
                 raise ValueError(f"{name}は1以上の整数にしてください")
         if not isinstance(self.policy_hidden, int) or self.policy_hidden < 0:
             raise ValueError("policy_hiddenは0以上の整数にしてください")
+        _require_finite("text_gain", self.text_gain)
+        if self.text_gain <= 0:
+            raise ValueError("text_gainは正の数にしてください")
+        if self.update_device not in ("auto", "cuda", "cpu", "numpy"):
+            raise ValueError("update_deviceはauto/cuda/cpu/numpyのどれかにしてください")
         if self.stroke_samples < 2:
             raise ValueError("stroke_samplesは2以上にしてください")
         # 型・範囲の検証はStrokeShapeが行う(整数でない値は上のループで拒否済み)。
@@ -250,9 +269,24 @@ class TrainConfig:
         data["stroke_lengths"] = list(self.stroke_lengths)
         if not self.policy_hidden:
             del data["policy_hidden"]  # 線形は従来のconfig_hashを保つ
+        if self.text_gain == 1.0:
+            del data["text_gain"]  # 既定なら従来のconfig_hashを保つ
+        del data["update_device"]  # 計算先は結果を変えないのでハッシュに含めない
+        if not self.text_stage_interaction:
+            del data["text_stage_interaction"]  # 既定なら従来のconfig_hashを保つ
+        if not self.size_stage_mask:
+            del data["size_stage_mask"]  # 既定なら従来のconfig_hashを保つ
         data["curriculum"]["stage_counts"] = list(self.curriculum.stage_counts)
         data["curriculum"]["iterations_per_stage"] = list(self.curriculum.iterations_per_stage)
-        data["reward"]["training_weights"] = dict(self.reward.training_weights)
+        weights = dict(self.reward.training_weights)
+        for late_component in ("text_attr", "text_align"):
+            if weights.get(late_component) == 0.0:
+                del weights[
+                    late_component
+                ]  # 後から足した記録専用成分は、0なら従来のconfig_hashを保つ
+        if data["reward"].get("semantic_model_dir") == "models/siglip2-base":
+            del data["reward"]["semantic_model_dir"]  # 既定の場所なら従来のconfig_hashを保つ
+        data["reward"]["training_weights"] = weights
         return data
 
     # {
@@ -264,7 +298,15 @@ class TrainConfig:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TrainConfig:
         values = dict(data)
-        reward = RewardConfig(**dict(values.pop("reward", {})))
+        reward_raw = dict(values.pop("reward", {}))
+        if "training_weights" in reward_raw:
+            # 後から足した記録専用成分(text_attr)が無い旧configは、0(記録のみ)で補う
+            reward_raw["training_weights"] = {
+                "text_attr": 0.0,
+                "text_align": 0.0,
+                **dict(reward_raw["training_weights"]),
+            }
+        reward = RewardConfig(**reward_raw)
         curriculum_raw = dict(values.pop("curriculum", {}))
         if "stroke_lengths" in values:
             values["stroke_lengths"] = tuple(values["stroke_lengths"])

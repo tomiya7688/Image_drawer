@@ -6,6 +6,11 @@ Image Drawerの文書は、**誰が・何のために読むか**で分けてい�
 
 **実装者向けの詳細な読み順**：[目的](kadoka/concept.md) → **[画像だけで描いて学ぶ](developers/image_only_learning_v1.md)** → **[固定のラフ→下書き→本描き工程](developers/fixed_drawing_workflow_v2.md)** → [受け入れ試験](developers/drawing_process_acceptance.md) → [画像データと自動抽出器](developers/drawing_data_quality_v1.md) → [学習器と精度評価](developers/drawing_policy_accuracy_v1.md) → [旧v1画素再生](developers/drawing_process_v1.md) → [実装計画](kadoka/implementation_plan.md)。**既存のPart Bank中心の説明を最優先仕様として読まないでください。**
 
+## 検証と対応表
+
+- [検証のポータル](verification/README.md): 何を測り、どう結論したか。
+- [ソースコードと文書の対応表](code-map.md)
+
 ## 利用者向け
 
 [docs/users/](users/)

@@ -164,8 +164,14 @@ def handle_stroke_v2(
     rgb = None if is_erase else palette_rgb(state.selected_color_id)
     charge_budget(state, len(samples), area)
     if is_erase:
-        raster_v2.paint_stamps(stamps, preset, state.seed, layer.pixels.erase_alpha)
+        raster_v2.paint_stamps(
+            stamps, preset, state.seed, layer.pixels.erase_alpha, layer.pixels.erase_alpha_many
+        )
         return
     raster_v2.paint_stamps(
-        stamps, preset, state.seed, lambda x, y, alpha: layer.pixels.paint_over(x, y, rgb, alpha)
+        stamps,
+        preset,
+        state.seed,
+        lambda x, y, alpha: layer.pixels.paint_over(x, y, rgb, alpha),
+        lambda xs, ys, alphas: layer.pixels.paint_over_many(xs, ys, rgb, alphas),
     )

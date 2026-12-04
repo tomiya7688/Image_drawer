@@ -21,7 +21,7 @@ from image_drawer.dataset.models import (
 
 MANIFEST_NAME = "manifest.json"
 # 後から足した任意の項目。空のときはdataset_hashの計算から除き、古いmanifestのハッシュを保つ
-_OPTIONAL_IMAGE_FIELDS = ("caption_variants", "extraction_trace")
+_OPTIONAL_IMAGE_FIELDS = ("caption_variants", "extraction_trace", "source_prompt", "source_origin")
 VARIANT_NAMES = ("short", "standard", "detailed")
 VARIANT_WEIGHTS = (0.4, 0.4, 0.2)
 
