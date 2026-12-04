@@ -302,7 +302,9 @@ class OpenClipQualityEvaluator:
         images = LazyImages((candidate.uri for candidate in candidates), preprocess)
         similarities, execution = self._run_with_fallback(torch, model, images, text_tokens)
         scores = []
-        for index, (candidate, (high, low)) in enumerate(zip(candidates, similarities)):
+        for index, (candidate, (high, low)) in enumerate(
+            zip(candidates, similarities, strict=True)
+        ):
             scores.append(
                 Score(
                     id=context.score_id(str(index)),
