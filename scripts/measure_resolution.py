@@ -90,6 +90,7 @@ def shrunk_mae(large: NDArray[np.uint8], base: NDArray[np.uint8]) -> float:
 
 # {
 #   責務: [ main: 実画像を抽出して、倍率と太さの規則ごとの差を測る ]
+#   処理: [ 1: 引数と画像数を検査する 2: 抽出した画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
 #   引数: [ argv: コマンド引数 ]
 #   戻り値: [ code: 終了コード ]
 #   副作用: [ --outへ集計値を書く(画像は保存しない) ]
@@ -103,7 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+    if args.n < 1 or args.side < 1:
+        ap.error("--nと--sideは1以上にしてください")
+    if min(args.factors) < 2 or len(set(args.factors)) != len(args.factors):
+        ap.error("--factorsは重複のない2以上の整数にしてください")
     files = sorted(p for p in args.images.rglob("*") if p.suffix.lower() in SUFFIXES)
+    if len(files) < args.n:
+        ap.error(f"画像が足りません: {len(files)}枚 < --n {args.n}")
     random.Random(args.seed).shuffle(files)
     rows: dict = {f"x{k}/{rule}": [] for k in args.factors for rule in RULES}
     white = []

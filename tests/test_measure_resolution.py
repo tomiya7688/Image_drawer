@@ -36,3 +36,11 @@ def test_replay_identity_and_proportional_is_closest():
         assert large.shape == (64, 64, 3)
         errors[rule] = measure_resolution.shrunk_mae(large, base)
     assert errors["proportional"] < errors["fixed"]
+
+
+@pytest.mark.parametrize("extra", [["--n", "0"], ["--factors", "1"], ["--factors", "2", "2"], []])
+def test_main_rejects_bad_arguments_and_missing_images(tmp_path, extra):
+    argv = ["--images", str(tmp_path), "--out", str(tmp_path / "out.json"), *extra]
+    with pytest.raises(SystemExit):
+        measure_resolution.main(argv)
+    assert not (tmp_path / "out.json").exists()
