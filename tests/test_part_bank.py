@@ -185,9 +185,15 @@ def test_multipage_is_rejected_instead_of_silently_using_first_frame(directories
     assert "multipage" in report.errors[0].message
 
 
+# {"責務": "取り込みがシンボリックリンクを辿らないことを確かめる", "処理": ["リンクを作る権限がないWindows(WinError 1314)では理由を出して飛ばす。LinuxのCIでは必ず実行する"], "引数": ["directories: 入力と保存先"], "戻り値": []}
 def test_symlinks_are_not_followed(directories):
     source, bank = directories
-    (source / "alias.ppm").symlink_to(source / "palette.ppm")
+    try:
+        (source / "alias.ppm").symlink_to(source / "palette.ppm")
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("このWindowsユーザーにはシンボリックリンクの作成権限がありません")
     (source / "loop").symlink_to(source, target_is_directory=True)
     report = ingest_directory(source, bank, dataset="fixture")
     assert report.processed == 1 and report.skipped == 1
