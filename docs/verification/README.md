@@ -15,4 +15,5 @@
 
 | 実施日 | 検証名 | 対象の設計書 | 結論 | 記録 |
 | --- | --- | --- | --- | --- |
+| 2026-12-04 | 報酬の採点器の検定 | [報酬の設計](../developers/design_reward.md) | P4はWD taggerを64pxで採用。SigLIP2は評価の審査員 | [記録](2026-12-04-reward-validation.md) |
 | 2026-12-04 | S-0 解像度を上げた再生 | [規模の引き上げ](../developers/design_scale_up.md) | 太さの段階表を比例させれば合格 | [記録](2026-12-04-s0-resolution.md) |

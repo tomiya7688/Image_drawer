@@ -15,4 +15,5 @@
 
 | ソース | 役割 | 設計書 | 検証記録 | テスト |
 | --- | --- | --- | --- | --- |
+| `scripts/validate_rewards.py` | 文章と絵の一致の採点器を実画像で検定する | [報酬の設計](developers/design_reward.md) | [採点器の検定](verification/2026-12-04-reward-validation.md) | `tests/test_validate_rewards.py` |
 | `scripts/measure_resolution.py` | 同じActionを大きいキャンバスで再生して差を測る | [規模の引き上げ](developers/design_scale_up.md) | [S-0](verification/2026-12-04-s0-resolution.md) | `tests/test_measure_resolution.py` |
