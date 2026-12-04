@@ -207,11 +207,11 @@ def test_symlinks_are_not_followed(directories):
     source, bank = directories
     try:
         (source / "alias.ppm").symlink_to(source / "palette.ppm")
+        (source / "loop").symlink_to(source, target_is_directory=True)
     except OSError as error:
         if getattr(error, "winerror", None) != 1314:
             raise
         pytest.skip("このWindowsユーザーにはシンボリックリンクの作成権限がありません")
-    (source / "loop").symlink_to(source, target_is_directory=True)
     report = ingest_directory(source, bank, dataset="fixture")
     assert report.processed == 1 and report.skipped == 1
 
