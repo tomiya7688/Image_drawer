@@ -115,3 +115,20 @@ Engine の `stroke_v2{samples}` は変えません。変えるのは、Policy �
 - 手順4のうち、`metrics.jsonl`に`stroke_count`・`stroke_single_segment_rate`・`stroke_truncated_count`を追加した。折れ線の平均曲がり角（`stroke_mean_turn_deg`。2本目以降の相対方向rの`min(r, 16-r)×22.5度`の平均で、折れ線が無ければ`None`）も同じ`metrics.jsonl`に追加した。評価表（`evaluation.jsonl`の各行、`EvalRecord`）にも`stroke_count`・`stroke_single_segments`・`stroke_mean_turn_deg`を記録する（集計は`stroke_stats.py`で`metrics.jsonl`と共通）。ClaimGateの合否（M1〜M6）には使わない。
 - checkpointのsidecar JSONに`stroke_head_hash`を保存し、旧checkpoint（キーなし）と構成違いは`ValueError`（`CheckpointMismatchError`）で拒否する。`policy_version`は`parametric-softmax-stroke-v2`、`RandomLegalPolicy`は`random-legal-v2`（登録ID`random-legal-v1`は変えていない）。
 - 実測（パラメータ数・メモリ・学習の収束・絵の品質）は未実施で、見積りのまま。
+
+## 9. 細かい符号の案（2段階の始点、未実装）
+
+状態: 2026-12-04、設計と手本の測定のみです。実測は[design_practice_learning.md](design_practice_learning.md) 15章にあります。
+
+G=32では、128pxの細かい筆（2px幅の修正・細い輪郭）を表せず、教師の手本の忠実度が下がります（0.773→0.648）。格子を1px相当のG=128にすると0.724まで戻ります。ただし、G×Gを1つのsoftmaxにすると始点が16384通りになるため、次のように分けます。
+
+| head | 選択肢 | 内容 |
+| --- | --- | --- |
+| `start_coarse` | 32×32=1024 | 粗いマス |
+| `start_fine` | F×F（F=4、16） | マス内の細かい位置。`start_coarse`を選んだ後に選ぶ |
+
+- 実効の格子は G_eff=32×F=128 です。座標は `x_q8 = round((gx+0.5)/G_eff × (side-1) × 256)`、`gx = 粗いx×F + 細かいx` とします。
+- 線分の端点と長さ段階は、細かい格子の整数座標で表します。長さ段階は 1,2,3,4,6,8,12,16,24,32（細かい格子の単位）を第一候補とします（測定は15章）。
+- 解像度に依存しないよう、座標は正規化した位置（`side-1`との比）で持ちます。キャンバスが大きくなれば、Fを増やして細かさを保ちます。
+- 実装時に変更する箇所: `StrokeShape`（`fine`を追加。既定は1で、現行の挙動とhash互換）、`head_sizes`・`head_hash`、逐次マスク（細かい格子で判定）、`action_codec`、`teacher/quantize.py`。互換検査は既存のhead hash不一致の拒否で足ります。
+- 方向を32通りにする案は未測定です。測定の後に採否を決めます。
