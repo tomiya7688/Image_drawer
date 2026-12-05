@@ -2,7 +2,7 @@
 
   python scripts/measure_iteration.py --output reports/s1/baseline.json
 
-合成画像と初期方策を使い、カリキュラムを切って全7工程の反復を測る。画質は測らない。
+合成画像と初期方策を使い、カリキュラムを切って全6工程と完成の反復を測る。画質は測らない。
 内訳は関数を包んで数える別の周回で取り、合格判定の基準は包まない周回の中央値にする。
 """
 
@@ -303,7 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     import numpy
 
-    with tempfile.TemporaryDirectory(dir=Path(args.output).resolve().parent) as work:
+    parent = Path(args.output).resolve().parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as work:
         iteration = measure_iterations(args.canvas, args.repeat, Path(work))
     result = {
         "python": platform.python_version(),
