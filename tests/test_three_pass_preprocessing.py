@@ -7,12 +7,15 @@ import json
 from dataclasses import dataclass
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, TrainingImage, iter_samples
 from image_drawer.prompting import ImagePromptPipeline, ImageTrainingPreprocessor, VisionResponse
 from image_drawer.prompting.dataset_pipeline import preprocess_dataset
+from image_drawer.prompting.openai_compatible import OpenAICompatibleVisionProvider
 from image_drawer.prompting.tagging import TaggingPipeline
+from image_drawer.prompting.vision_tagger import VisionTaggerProvider
 
 
 @dataclass
@@ -49,9 +52,7 @@ class FakeCaption:
 
 
 def make_dataset(tmp_path):
-    info = ExtractorInfo(
-        id="legacy", version="1", capabilities=["caption", "tag"]
-    )
+    info = ExtractorInfo(id="legacy", version="1", capabilities=["caption", "tag"])
     images = []
     for index in range(2):
         image = Image.new("RGB", (16, 16), (230, index * 30, 30))
@@ -128,7 +129,10 @@ def test_one_stage_fails_but_caption_stage_runs_and_no_old_labels_leak(tmp_path)
     class FailingTags(FakeTags):
         def tag(self, image: bytes, mime_type: str) -> object:
             self.events.append("tag")
-            if image == (tmp_path / DatasetManifest.load(tmp_path).images[0].image_path).read_bytes():
+            if (
+                image
+                == (tmp_path / DatasetManifest.load(tmp_path).images[0].image_path).read_bytes()
+            ):
                 return {"tags": []}
             return super().tag(image, mime_type)
 
@@ -146,3 +150,26 @@ def test_one_stage_fails_but_caption_stage_runs_and_no_old_labels_leak(tmp_path)
     failed = [img for img in manifest.images if not img.training_prompt]
     assert len(failed) == 1
     assert failed[0].tags == [] and failed[0].caption == ""
+
+
+# localhost宛でも外部へ転送すると宣言した接続は、三重の許可がないこの入口では使えない。
+@pytest.mark.parametrize("role", ["tagger", "caption", "verifier"])
+def test_dataset_rejects_declared_external_provider_on_localhost(tmp_path, role):
+    make_dataset(tmp_path)
+    events: list[str] = []
+    forwarding = OpenAICompatibleVisionProvider(
+        provider_id="forwarding-proxy",
+        model_id="remote-v1",
+        endpoint="http://127.0.0.1:9/v1/chat/completions",
+        data_egress="external",
+    )
+    caption = forwarding if role == "caption" else FakeCaption(events)
+    tagger = VisionTaggerProvider(forwarding) if role == "tagger" else FakeTags(events)
+    verifier = forwarding if role == "verifier" else None
+    pipeline = ImageTrainingPreprocessor(
+        ImagePromptPipeline(providers=[caption], verifier=verifier),
+        TaggingPipeline([tagger]),
+    )
+    with pytest.raises(ValueError, match="ローカル"):
+        preprocess_dataset(tmp_path, pipeline)
+    assert events == []

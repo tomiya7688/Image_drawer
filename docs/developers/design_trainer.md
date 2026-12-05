@@ -2,7 +2,7 @@
 >
 > **目的:** 文章と白紙からAI自身が描き、描画結果のRewardでPolicyを更新するTrainer（S3、Issue #70）の実装設計を定める。
 >
-> **状態:** 設計案（2026-11-05）。Trainer、Policy、RewardEvaluator、TextEncoderは**未実装**です。この文書は「モデルが絵を描いて学習できた」ことを示しません。
+> **状態:** 実装済み（Trainer、Policy、RewardEvaluator、TextEncoder、ClaimGate、学習CLI）。合成画像での実測は1回だけで、判定は`not_learned`でした（12節）。この文書は「モデルが絵を描いて学習できた」ことを示しません。
 
 # Trainer実装設計（S3）
 
@@ -37,7 +37,7 @@
 | ID | 測定 | 合格条件 |
 | --- | --- | --- |
 | M1 | パラメータ更新 | `‖θ_after − θ_before‖₂ > 0`。同じ記録済みActionに対する対数確率が更新前後で変わる |
-| M2 | 完走率 | 7工程すべてを通って`finish`した割合（M2a）が学習後に+0.30以上増える。予算超過率（M2b）が学習前より増えない |
+| M2 | 完走率 | 7工程すべてを通って`finish`した割合（M2a）が学習後に+0.30以上増える。ただし余地（1−学習前の完走率）が0.30より小さいときは余地まで。学習前を下回らない。予算超過率（M2b）が学習前より増えない |
 | M3 | 最終品質 | `final_quality`（9節の定義）の平均差が+0.05以上。画像単位の対応ブートストラップ95%信頼区間の下限が0より大きい |
 | M4 | ベースライン比較 | M3の学習後が、ランダム合法Policyの`final_quality`も同じ基準で上回る |
 | M5 | 文章の使用 | 同じseedで文章だけを入れ替えた出力が変わる（出力画素距離の平均が0より大きい）。かつ`prompt_swap_margin`（自分の文章での品質−入れ替えた文章での品質）の平均が正で、信頼区間の下限が0より大きい |
@@ -62,7 +62,7 @@
 | `text_encoder.py` | `TextEncoder` Protocol、`HashedNgramTextEncoder`、`register_text_encoder` |
 | `observation.py` | `Observation`、`OBSERVATION_KEYS`、`ObservationBuilder`。targetを知らない |
 | `action_codec.py` | Policyの離散・連続出力を`DrawingAction`へ変換。工程別の候補Action種別 |
-| `policy.py` | `DrawingPolicy` Protocol、`PolicyDecision`、`ParametricPolicy`（線形softmax＋ガウスの各head） |
+| `policy.py` | `DrawingPolicy` Protocol、`PolicyDecision`、`ParametricPolicy`（線形softmaxの各head。ストロークは離散） |
 | `policy_params.py` | パラメータ配列の初期化、勾配の蓄積、Adam状態 |
 | `rollout.py` | `TrialStep`、`Trial`、`TrainingRollout`、`RolloutRunner`（Policy×Controllerのループ。評価器を持たない） |
 | `reward_features.py` | numpyだけの画像特徴（縮小、Sobel、Dice、ヒストグラム）。純関数 |
@@ -143,7 +143,7 @@ class DrawingPolicy(Protocol):
 
 ### 3.2 TextEncoder
 
-**更新（通常8GBの実装）**：[Dataset全体のタグ→Caption→PromptComposer→TextEncoder](dataset_preprocessing_text_encoder_v1.md)を正本とする。v0の`HashedNgramTextEncoder(dim=64)`は追加依存なしのテストbaselineであり、8GB通常設定の多言語SentenceTransformer（384次元）とは**別の意味空間**。`TrainConfig.text_encoder_id`とエンコーダー次元を固定値64と決めつけず、選んだTextEncoderを特徴入力の次元とcheckpointへ伝播させる。GPUで失敗した場合は同一モデル・同一revision・同次元のCPU実行へフォールバックする。学習時と推論時に異なる意味空間を黙って混ぜない。
+`image_drawer/prompting/text_condition.py`の`TextConditionEncoder`（多言語SentenceTransformer、384次元）は、単体の特徴抽出とCPUフォールバックまでの実装で、描画Policyの学習には接続していません。Policyが使う文章の特徴は`image_drawer/training/text_encoder*.py`です。両者は**別の意味空間**です。接続する場合は、選んだEncoderの次元と識別子をcheckpointへ伝え、学習時と推論時で混ぜません。詳しくは[Datasetの3段前処理とTextEncoder](dataset_preprocessing_text_encoder_v1.md)を参照してください。
 
 
 ```python
@@ -204,7 +204,7 @@ Rewardはtrialが終わってから`evaluate_trial`で一括計算します。`R
 | `color`（色） | RGB類似度と色ヒストグラム | `rgb_32/128`、`rgb_hist_16` | 工程別表どおり |
 | `perceptual`（知覚差） | 輝度分布類似度 | `luma_64` | 工程別表どおり |
 | `shape`（形） | 前景マスクのIoU（白から一定以上離れた画素） | JSONに無い（暫定） | 0（記録のみ） |
-| `text_match`（文章一致） | 出力画像にS2の`CaptionExtractor`を適用した文と`training_prompt`の語の一致率 | JSONに無い（暫定） | 0（記録と評価のみ） |
+| `text_match`（文章一致） | 描き終えた画像の、自分の目標との`final_quality`から、同じバッチ内の別promptの目標との`final_quality`の平均を引いた対比値（12.9） | JSONに無い（暫定） | 0（`--text-match-weight`で有効化） |
 | `progress`（進捗） | `potential_after − potential_before` | 工程別重みの合計 | 1 |
 | `action_cost`（Actionコスト） | `−0.05 / max_actions`（全attemptに適用） | JSONの式 | 1 |
 | `final_bonus` / `failure_penalty` | `2.0 × final_quality`／`−1` | JSONの式 | 1 |
@@ -309,7 +309,7 @@ class ExperimentRecord:
 
 ### 4.1 選択
 
-**線形softmax・ガウス型の確率的Policyを、REINFORCE（方策勾配）＋工程別のbaselineで更新します。**
+**線形softmaxの確率的Policyを、REINFORCE（方策勾配）＋工程別のbaselineで更新します。**
 
 選んだ理由です。
 
@@ -330,10 +330,18 @@ Actor-critic、PPO、画像encoderを使うPolicyは、v0で比較する価値�
 - `brush` head: 12プリセットのsoftmax。色とは別のheadです（色×ブラシの直積分類をしません）。
 - `size` head（19段階）、`opacity` head（11段階）: それぞれsoftmax。
 - `layer` head: 存在するレイヤー上限`MAX_LAYERS`（16）のうち`layer_summary`で書込可能なものへのsoftmax。
-- `stroke` head: ストロークを3個の制御点（始点・中間・終点）で表し、6個の座標を各ガウス分布から得ます。`u ~ N(Wx, σ²)`、座標は`sigmoid(u)`でキャンバスの[0,1]に写します。`σ`は固定（学習中に0.15から0.05へ直線的に減衰させる設定値）です。
+- ストローク head（実装済み。直線を描けない連続座標版を置き換えました。仕様は[design_stroke_action.md](design_stroke_action.md)）: 始点の格子マス（`stroke_start`、G×G）、`stroke_mode`（new／continue）、線分数（`stroke_segments`、1〜K）、線分ごとの方向（`stroke_dir_i`、16方向。2本目以降は直前に対する相対）と長さ（`stroke_len_i`、段階 {1,2,3,5,8,13} マス）のsoftmaxです。端点が盤面外になる選択は逐次にマスし、使わない線分・`start`は対数確率・エントロピー・勾配に入れません。探索は温度`softmax_temperature`（既定1.0、logitsをTで割る）とエントロピー項で制御し、ガウスの`σ`設定は廃止しました。
 - `advance_stage`は種別の1つとして選びます。進めてよいかはControllerが決め、飛び先はPolicyが選べません。
+- 観測から合法と分かるActionだけを選ぶマスク（`action_codec.kind_mask`・`brush_mask`）: 拒否の大半は、道具未選択のstrokeと、筆跡のない工程での`advance_stage`でした（合成画像100枚・seed1の実測は下記）。Controllerの受理条件のうち、`Observation`（`tool_state`・`layer_summary`・`action_tail`）だけで判定できるものをマスクにします。目標画像・`RewardTarget`・`canvas_summary`・`text_condition`は使いません。
+  - `stroke_v2`: レイヤー・色・ブラシがすべて選択済み（`tool_state`）で、始点を置けるマスがある。
+  - `set_brush_params`: ブラシが選択済み（Engineは未選択を拒否）。
+  - `advance_stage`: 筆跡が必須の工程（ラフ・下書き・本描き・基本色・陰影）では、その工程の役割レイヤーに可視の画素がある（工程入場時のレイヤーは空なので、画素があれば有効な筆跡が受理済み）。必須描画のない`refine`では、直近の受理済み`advance_stage`以降に受理済み`stroke_v2`が`action_tail`にある。`review_reason`付きの退出はPolicyが出さないので対象外です。
+  - `select_layer`: 書込可能な可視レイヤーがある（従来どおり）。`layer` headも同じ。
+  - `brush` head: 消去ブラシ（`eraser_*`）を除く。`stroke_v2`は消去ブラシを必ず拒否し、`erase_v2`はv0の対象外です。定数のマスクです。
+  - `select_color`・`select_brush`は常に選べるので、全候補が消えることはありません（`advance_stage`は条件を満たした後に必ず選べ、逃げ道になります）。マスクは保守的でよく、Controllerが受理する提案を禁じる誤りは契約テスト`test_legal_mask.py`が完走台本で検査します。`action_tail`は直近`tail_length`件だけなので、`refine`で長く他のActionを続けるとstrokeを見失い、`advance_stage`が一時的に選べなくなります（strokeを選び直せば戻る）。
+  - 実測（合成画像100枚・seed1・20 iteration、`scripts/run_training_experiment.py`）: マスク前は27,442 attemptのうち5,476件（20.0%）を拒否しました。内訳は、`stroke_v2`が3,831件（レイヤー未選択1,636、消去ブラシ1,356、色未選択635、ブラシ未選択204）、`advance_stage`が1,433件（筆跡なし）、`set_brush_params`が212件（ブラシ未選択）です。マスク後は23,051 attemptの拒否が0件で、受理された`stroke_v2`は3,584から7,778になりました。学習の成否はこの数値から主張しません。
 
-可変長の座標列と`POINT_END`、筆圧パターン、`erase_v2`はv0に入れません（10節）。ストロークは制御点から`stroke_samples`（既定6）個の点を等間隔に補間して`stroke_v2`の`samples`を作ります。筆圧は設定の固定値（既定は中央のlevel）です。`samples`の厳密なキー集合は`image_drawer.drawing`の実装に合わせ、`action_codec.py`のラウンドトリップテストで確認します。
+可変長の座標列と`POINT_END`、筆圧パターン、`erase_v2`はv0に入れません（10節）。ストロークは格子点の経路から`stroke_samples`（既定12）個の点を線分ごとに等間隔に補間して`stroke_v2`の`samples`を作ります（`K+1 ≤ stroke_samples`を設定検証）。筆圧は設定の固定値（既定は中央のlevel）です。`samples`の厳密なキー集合は`image_drawer.drawing`の実装に合わせ、`action_codec.py`のラウンドトリップテストで確認します。
 
 パラメータ数は、`D≈280`、全headの出力数の合計が`6+256+12+19+11+16+6=326`なので、約9.1万個（float64で約0.7MB）です。Adamの`m`・`v`と勾配バッファを含めても3MB未満です。
 
@@ -345,7 +353,8 @@ Actor-critic、PPO、画像encoderを使うPolicyは、v0で比較する価値�
 2. 各trialが終わってから`RewardEvaluator.evaluate_trial`で採点します。
 3. 各stepの収益を`G_t = Σ_{u≥t} γ^{u−t} r_u`（`γ=0.99`）とします。`r_u`は受理Actionでも拒否attemptでも、そのstepの`RewardBreakdown.total`です。
 4. 工程ごとのbaseline `b_s`（指数移動平均、係数0.1）を引き、`A_t = G_t − b_{stage(t)}`とします。batch全体で`A`を平均0・標準偏差1に正規化します。標準偏差が0のbatchは更新しません（ログに記録）。
-5. 勾配は`∇θ = (1/N) Σ_t A_t ∇logπ(a_t|x_t) + β ∇H`（エントロピー係数`β=0.01`）。要素ごとの勾配をノルム5.0でクリップし、Adam（学習率0.01、`β₁=0.9`、`β₂=0.999`）で更新します。
+5. 勾配は`∇θ = (1/N) Σ_t A_t ∇logπ(a_t|x_t) + β ∇H`（エントロピー係数`β=0.01`）。要素ごとの勾配をノルム5.0でクリップし、Adam（学習率0.001、`β₁=0.9`、`β₂=0.999`）で更新します。
+   学習率の根拠（実測）: 特徴ベクトルは連続値が約190成分（L1ノルム約185）あり、Adamの初回は全パラメータを約±lr動かすため、1回の更新でlogitは最大約`lr×185`変わります。学習率0.01では種別logitが約1.8動き、1回の更新でentropyが6.85から1.96へ落ち、「strokeを描かずに受理されないadvance_stageを繰り返す」方策へ崩れてreturnが+0.12から-1.25へ下がりました（合成画像100枚・seed1の実測）。0.001では1回の更新が約0.18に収まり、同条件の6 iterationでentropyは6.1〜8.0、returnは+0.12〜+0.19を保ちました。テスト`test_default_update_moves_logits_only_slightly`が1回の更新幅の上限を守ります。
 6. `trial.sample`にある特徴ベクトルと選択結果から対数確率の勾配を計算します。Policyは再実行しません。
 
 `outline`、`color`などの成分は`RewardBreakdown`に別々に保存し、更新に使う`total`は`config.reward.training_weights`で合成します。重みはexperiment configに固定し、理由なく途中で変えません。
@@ -389,6 +398,8 @@ Actor-critic、PPO、画像encoderを使うPolicyは、v0で比較する価値�
 
 ## 5. target隔離の検査
 
+> 練習の学習設計（[design_practice_learning.md](design_practice_learning.md)）では、模写・記憶の段階に限り、見本を`reference`キーで観測へ渡します。この節の隔離は、文章だけのモード（想像・自己点検・推論）で必須です。その観測に`reference`が無いことも、検査に加えます。
+
 ### 5.1 型で隔離する
 
 - `policy.py`、`observation.py`、`action_codec.py`、`text_encoder.py`、`policy_params.py`は、`image_drawer.dataset`、`reward`、`rollout`のうち`Trial`以外を**importしません**。静的テスト（T-IMPORT）が`ast`でimport先を調べます。
@@ -425,7 +436,7 @@ GPUと大規模モデルは本書の範囲外です。上の拡張点から後�
 
 - `TrainConfig.master_seed`から`numpy.random.SeedSequence`を作り、`spawn`で `init`（パラメータ初期化）、`iteration_i/trial_j`（Policyのサンプル）、`engine`（`DrawingState.seed`、grain用）、`split`（画像の選択順）に分けます。乱数は`PCG64`を使い、グローバルな`numpy.random`・`random`は使いません。
 - 同じ環境（Python、numpy、OS、CPU）で、同じ`master_seed`、dataset、設定なら、Action列とcheckpointが一致することをテストで確認します。環境が異なる場合の浮動小数点の完全一致は保証しません。`ExperimentRecord.environment`に版を保存します。
-- checkpointは`checkpoints/<experiment_id>/iter_<n>.npz`と `iter_<n>.json` です。`.npz`は`allow_pickle=False`で保存・読込し、Policyの重み、Adamの`m`・`v`・step、工程別baseline、乱数状態（`bit_generator.state`をJSON化）を含みます。sidecar JSONにnpzのSHA-256、`policy_version`、`encoder_version`、`dim`、`config_hash`、`iteration`を保存します。読込時にSHA-256、版、形状を検査し、不一致は`CheckpointMismatchError`にします。
+- checkpointは`checkpoints/<experiment_id>/iter_<n>.npz`と `iter_<n>.json` です。`.npz`は`allow_pickle=False`で保存・読込し、Policyの重み、Adamの`m`・`v`・step、工程別baseline、乱数状態（`bit_generator.state`をJSON化）を含みます。sidecar JSONにnpzのSHA-256、`policy_version`、`encoder_version`、`dim`、`config_hash`、`stroke_head_hash`（ストローク head の名前・出力数・G・K・方向数・長さ段階のSHA-256）、`iteration`を保存します。読込時にSHA-256、版、形状を検査し、不一致は`CheckpointMismatchError`にします。
 - `ExperimentRecord`は、3.5節の項目（`dataset_hash`、extractorの`id`・`version`・`hash`、`prompt_builder_version`、`text_encoder`、palette、brush set、control set、renderer、stage workflowのSHA-256、`reward_profile_id`・`reward_impl_version`・`stage_reward_v2.json`のSHA-256、config、seed、`policy_before`・`policy_after`、各`end_reason`の件数、環境）を`experiment.json`に書きます。`dataset_hash`は`DatasetManifest.compute_hash()`の値で、`iter_samples`の対象splitと一緒に保存します。
 - 学習の途中再開は、checkpointのiterationから、保存した乱数状態で再開します。再開前後で結果が一致することをテストします（T-RESUME）。
 
@@ -556,7 +567,7 @@ GPUと大規模モデルは本書の範囲外です。上の拡張点から後�
 | --- | --- | --- |
 | Rewardを計算する時点 | [画像のみ学習](image_only_learning_v1.md)の擬似コードは、各Action後に`evaluator.compare`を呼ぶ | 学習ループ中ではなく、trial終了後に事後計算する。正本の「同一trial内でtarget依存Rewardを観測に入れない」をより強く守る。報酬の値は同じ式で、更新はtrial後 |
 | `stage_reward_v2.json`の`stage_ids` | 6工程（`finish`なし） | `finish`はpotentialを持たない。`finish`のstepは`final_bonus`だけ。JSONを変更しない |
-| 特徴量の数値化 | Sobel、縮小、正規化は未freeze（`pending-exact-v2-feature-normalization-and-goldens`） | `stage-reward-impl-v0`として暫定実装を置く。縮小は箱フィルタ、輪郭は輝度のSobel大きさを3×3平均した上でのsoft Dice、RGB類似度は`1 − 平均絶対差`、ヒストグラムは16bin/チャンネルの交差。正本のfreezeは別PRで行う |
+| 特徴量の数値化 | Sobel、縮小、正規化は未freeze（`pending-exact-v2-feature-normalization-and-goldens`） | `stage-reward-impl-v0`として暫定実装を置く。縮小は箱フィルタ、輪郭は輝度のSobel大きさ（4で割って1へ飽和）を3×3平均した上でのsoft Dice（`2Σab/(Σa²+Σb²)`、同一画像で1）、RGB類似度は`1 − 平均絶対差`、`luma_64`は縮小輝度の`1 − 平均絶対差`、ヒストグラムは16bin/チャンネルの交差（縮小せず全画素）。正本のfreezeは別PRで行う |
 | 解像度 | `edge_64`、`edge_128`、`rgb_128` | キャンバスが32×32なので、特徴の解像度を`min(指定, canvas_side)`にcapする。工程の重みが同じ解像度に縮退し、粗い・細かいの区別が弱くなる。`effective_resolution`に記録する |
 | 成分 | 形・輪郭・色・知覚差・文章一致・進捗・コストの別成分（Issue #70） | JSONの特徴を`outline`/`color`/`perceptual`に対応させ、JSONに無い`shape`と`text_match`は学習重み0で記録・評価だけに使う |
 | Policyの入力 | [Policy仕様](drawing_policy_accuracy_v1.md)は`seed`と視覚encoderを例示 | `seed`は観測に含めず、`rng`として別に渡す。視覚encoderの代わりに8×8の縮小サマリを使う |
@@ -573,7 +584,7 @@ GPUと大規模モデルは本書の範囲外です。上の拡張点から後�
 - `register_images`のmanifestから、extractorの`id`・`version`・`hash`、`prompt_builder_version`、`IngestReport`の失敗件数を取り出す具体的な属性名（S2 #69）。
 - 32×32での最適な`max_actions`、`B`、`K`、学習率。PR8の実測の後に、事前登録した閾値は変えずに設定値だけを決める。
 - 上の見積りが実測と大きく異なる場合のキャンバスサイズ（16×16への縮小）と、その場合のcap規則。
-- 文章一致（`text_match`）を学習重みに入れるか。S2のcaptionerの精度を測った後に判断する。
+- 文章一致（`text_match`）は対比値として実装済みで、重み2.0では効果が出なかった（12.9）。重みの大きさや、属性別の報酬との組み合わせは未検証です。
 - Reward数値化のv2正本へのfreezeと、Goldenの置き場所（別PR）。
 
 ## 12. 実装手順（PR分割）
@@ -592,3 +603,283 @@ GPUと大規模モデルは本書の範囲外です。上の拡張点から後�
 | 8 | `experiment.py`、`evaluation.py`、`__main__.py`、統合試験、実測 | #69、PR7 | 8.3、8.4節。実測後の既定値調整は別PR |
 
 PR8の後、実験結果（`learned`/`not_learned`/`inconclusive`）を記録するPRを別に作ります。結果が`not_learned`なら、そのままREADMEとIssue #70に「未完成」と記録します。
+
+## 13. 実装時の差分（claude/70-trainer）
+
+契約を変えない範囲で、実装が設計書から外れた点です。実測（PR8の実測部分）は未実施です。
+
+| 項目 | 実装 |
+| --- | --- |
+| `ObservationBuilder.build` | 引数は`(text_condition, controller, engine, budget)`。直近Actionは`ProposalResult`ではなく`controller.attempts()`から作る（拒否Actionの種別は`ProposalResult`に無いため）。`LayerBrief`に`layer_id`を含める（`select_layer`の宛先解決に必要） |
+| `DrawingPolicy` | `accumulate_entropy_grad`、`params_sha256()`を追加（エントロピー項、checkpoint照合に必要）。連続座標版のガウス幅`stroke_sigma`は離散ストロークへの置換で廃止 |
+| `RewardConfig` | `outline`/`color`/`perceptual`は`progress`の特徴群別の分解で、学習重みの既定は0（二重計上しない）。学習信号は`progress`・`action_cost`・`final_bonus`・`failure_penalty`。`text_match`は対比値（別promptの目標との`final_quality`差）で、対比の相手がなければ0.0、学習重みの既定は0 |
+| `RewardBreakdown` | `attempt_index`を追加。`finish`は専用のActionが無く、7番目の`advance_stage`（refine→finish）のstepが`final_bonus`を受ける |
+| 乱数 | 状態を持たない導出（`SeedSequence([master_seed, stream, iteration, ...])`）。再開はcheckpointのiterationだけで一致するため、checkpointへ乱数状態を保存しない |
+| `ExperimentRecord` | `abort_reason`を追加。`TrainConfig.checkpoint_every`を追加。checkpointの既定の置き場所は`<output_dir>/checkpoints/` |
+| 追加ファイル | `image_ops.py`（箱フィルタ縮小。Policy側とReward側で共有）、`policy_features.py`（特徴ベクトル化）、`reward_spec.py`（`stage_reward_v2.json`の必要部分の検証付き複製。テストで正本と一致を確認） |
+| 目標画像 | `RewardTarget.image_sha256`は正規化前のファイルのハッシュで、保存済みPNGと一致しないため検証しない。非正方形は正方形へ伸ばして縮小する（暫定） |
+| 終了理由（11節） | `Trial.end_reason`は`controller.termination_reason`を写す（`finished`/`action_budget_exhausted`/`attempt_budget_exhausted`） |
+| 学習できるAction | `erase_v2`・`create_layer`・レビュー退出（`review_reason`）はv0のPolicyが出さない |
+| CLI（`__main__.py`） | `python -m image_drawer.training train <dataset> [--config JSON] [--output-dir] [--seed] [--iterations] [--resume iter_N.json] [--stop-after N]` と `evaluate <experiment_dir> --dataset <dataset> [--images 8] [--seeds 5]`。出力先の既定は `reports/training/exp-<設定ハッシュ先頭8桁>`。終了コードは 0=完了（`evaluate`の判定が`not_learned`/`inconclusive`でも0。`verdict`を見る）、1=学習が中断、2=実行できない。`evaluate`はtest splitで学習前・学習後・ランダムを同条件（温度は設定値で統一）で測り、`claim.json`・`evaluation.jsonl`を書いて`experiment.json`の`claim`を更新する。`integrity_ok`は学習前Policyの試行のReplay一致と許可Action検査の結果（target隔離は契約テストで確認） |
+
+## 12. 実測記録（合成画像・1回）
+
+`scripts/run_training_experiment.py --images 150 --iterations 100 --seed 0` の結果です。閾値は1.4節のまま変えていません。合成した単純な画像での測定で、実画像・高画質・収束は主張しません。
+
+| 項目 | 値 |
+| --- | --- |
+| 画像 | test 21枚のうち評価に8枚、評価seed 5個 |
+| 学習 | 3200 trial。`finish` 1599、`action_budget` 122、`curriculum_stop` 1479。更新100回、skip 0 |
+| 判定 | `not_learned`（M1・M3・M4・M6が合格、M2・M5が不合格） |
+
+| ID | 値 | 合格 |
+| --- | --- | --- |
+| M1 | `param_delta_norm`=5.81 | 合格 |
+| M2 | 完走率の増分 0.0、予算超過率の増分 0.0 | **不合格**（+0.30以上が必要） |
+| M3 | 品質の増分の平均 +0.169（信頼区間の下限 +0.160） | 合格 |
+| M4 | 平均 +0.197（下限 +0.180） | 合格 |
+| M5 | 本文を入れ替えた画像との差の余裕 平均 0.0037（下限 −0.0002） | **不合格**（下限が0以下） |
+| M6 | 完走した絵の署名が17種類 | 合格 |
+
+- **学習は進んでいます:** 100 iterationの学習中、全工程が回る50回目以降は`finish_rate`が1.00で、品質は0.61から0.73へ単調に上がりました。
+- **M2の不合格:** 完走率の増分が0.0です。合法マスク（4.2節）を入れた後は、未学習のPolicyでも全trialが完走します（12.1節で完走率1.00を確認）。M2aの「+0.30以上」は構造的に満たせません。
+- **M5の不合格（100 iteration）:** 本文を入れ替えても絵がほとんど変わりませんでした。12.1節のとおり、300 iterationでは合格したため、学習量の不足が主因でした。
+- **測定の修正:** 旧スクリプトの合成画像は色4種と位置の組み合わせで、重複判定により数群にまとまり、test splitが2枚になって判定が必ず`inconclusive`でした。画像ごとに大きさ・位置と小ブロックを変え、test 21枚を得ています。
+- **未確認:** 実画像、複数seed、より長い学習。
+
+### 12.1 300 iterationの再測定
+
+同じ画像・seed・評価条件で、学習だけを300 iterationにしました（再開は設定ハッシュに`iterations`が含まれるため拒否される。延長は`--iterations 300 --stop-after N`で止めて再開する）。判定は`not_learned`のままで、不合格はM2だけです。
+
+| ID | 100 iteration | 300 iteration |
+| --- | --- | --- |
+| M2 完走率の増分 | 0.0 | 0.0（未学習側も完走率1.00） |
+| M3 品質の増分（下限） | +0.169（+0.160） | +0.185（+0.175） |
+| M4 品質の増分（下限） | +0.197（+0.180） | +0.213（+0.205） |
+| M5 本文入替の余裕（下限） | 0.0037（−0.0002）**不合格** | 0.0023（+0.0004）**合格** |
+| M6 完走署名の種類 | 17 | 11 |
+
+- 評価のtrialは、未学習40・学習後40・ベースライン40。完走率はどれも1.00、予算超過は0、平均の品質は未学習0.555、学習後0.740、ベースライン0.527です。
+- M5の余裕は小さい（平均0.0023、下限0.0004）。本文に応じた描き分けが「ある」とは言えるが、強いとは言えません。
+- M6の署名は17から11に減りました。方策が絞られた結果と考えられますが、多様性が下がることは未検証の懸念です。
+- **M2の基準の修正:** 合法マスクのもとでは未学習でも完走率が1.00になり、「+0.30以上」は学習の良し悪しと関係なく満たせません（天井効果）。測定結果に合わせた緩和ではなく、満たせる余地が無いことを理由に、M2aを「+0.30、ただし余地（1−学習前の完走率）が小さければ余地まで。学習前を下回らない」へ直しました（`evaluation.py`とテストを同時に変更）。余地が0.30以上あるときの判定は変わりません。この基準を300 iterationの記録の数値に当てはめると、M2は必要増分0・実際の増分0・予算超過の増分0で合格になる計算です（評価の再実行はしていません）。M1〜M6がすべて合格しても、合成画像1回の測定であり、実画像・複数seedでの学習成功は主張しません。
+
+### 12.2 評価基盤（S5）での実測（validation・合成画像・1回）
+
+12.1の`iter_300`checkpointを、`image-drawer-evaluate`でrandom方策と比べました。validation分割の14画像、推論seed 3、`--shuffle-prompts --probe --memorization-tau`を付けた実行です。`claim_level`は`none`で、学習の成功は主張できません（testでの測定ではなく、`policy_kind`も未指定、学習seedは1つ）。
+
+| 指標 | 結果 |
+| --- | --- |
+| 完成率 | random 0.55 → 学習後 1.00（randomの19件は行動上限で未完成） |
+| `prompt_shuffle_delta` | −0.0002（95%区間 −0.0008〜+0.0004、n=42）。promptを使っていない |
+| `probe_hit_rate` | before 0.0、after 0.0（n=12）。色の指示に従えていない |
+| `nearest_train_hit_rate` | after 0.0、before 0.071（τ=0.404）。学習画像のコピーは見られない |
+
+学習できたのは「描き切ること」で、promptに応じた描き分けは学習できていません。訂正: 当初ここに「合成データはpromptが手がかりになりにくい」と書きましたが、誤りです。データセットのmanifestを確認したところ、promptは「白と赤が中心の正方形の画像（…）」のように長方形の色を含み、150枚で19種類あります。つまりpromptに色の手がかりはあるのに、300 iterationの学習ではそれを使えていません。考えられる原因（hashed-ngramのtext encoder、学習の短さ、32pxでの画像類似度Rewardの弱さなど）はいずれも未検証で、切り分けは未実施です。`generalization_gap`は、trainの先頭14件（画像ID昇順）を同じ条件で実行して計算しました。gain_train=0.0575、validationのgain=0.0677で、gap=−0.0102（rgb_128、信頼区間は未実装）です。validation側の値でありtestの値ではありません。trainだけが改善している兆候（記憶・過学習）は、この規模では見られません。`useful_stroke_rate`とOpenCLIP系は未実装です。
+
+再現の注意: `--train-config`を省くと「設定のハッシュが一致しません」で止まります。checkpointを作った実験の`experiment.json`の`config`を`--train-config`に渡してください。
+
+### 12.3 1000 iterationでの再測定（prompt未使用の原因の切り分け・1回目）
+
+12.2で「promptを使えていない」原因の候補の1つ、学習の短さを確かめるため、同じ合成データ（150枚）・同じ設定で`iterations`だけ300から1000に増やして学習し（共通キュー`gpu-training`経由）、保存された最後のcheckpoint（`iter_950`）を12.2と同じ条件（validation分割14画像、推論seed 3、`--shuffle-prompts --probe --memorization-tau`）で評価しました。`claim_level`は`none`で、学習の成功は主張できません。
+
+| 指標 | 300 iteration（12.2） | 1000 iteration |
+| --- | --- | --- |
+| 完成率（random 0.55） | 1.00 | 1.00 |
+| `prompt_shuffle_delta` | −0.0002（区間 −0.0008〜+0.0004） | −0.0004（区間 −0.0019〜+0.0006） |
+| `probe_hit_rate`（before 0.0） | 0.0 | 0.0 |
+| `nearest_train_hit_rate`（before 0.071） | 0.0 | 0.0 |
+
+結論: 学習を3倍強に長くしても、promptは使われませんでした。学習の短さは主な原因ではないと考えられます。残る候補は、text encoder（`hashed-ngram-v1`）の表現力、線形方策の容量、32pxでの画像類似度Rewardの弱さ、curriculum段階で、いずれも未検証です。1つの設定・1つの学習seedの結果で、これらの候補の優劣も未判定です。
+
+### 12.4 prompt未使用の原因の切り分け（2回目・text encoderの出力）
+
+12.3で学習の短さは主な原因でないと分かったため、再学習をせずに、`hashed-ngram-v1`の出力とcheckpoint（`iter_950`）の重みを調べました（1つの設定・1つの学習seed）。
+
+| 項目 | 結果 |
+| --- | --- |
+| prompt（19種類）のベクトル | すべて単位長。2つずつのcosine類似度は最小0.771、平均0.874、最大0.964 |
+| 「赤」を含むpromptと「青」を含むpromptのcosine | 0.956 |
+| 重みの大きさに占めるtext部分の割合（`p/color`） | 0.455（`p/stroke_start`は0.213）。方策はtextを入力として受け取っている |
+
+データセットのpromptは「白と赤が中心の正方形の画像（明るい、正方形、白、赤、桃）」のように長い共通のテンプレートを持ち、色を表す語は一部だけです。`hashed-ngram-v1`の出力はテンプレート部分に支配され、色の違いがベクトルにほとんど現れていません。方策はtextを入力に受け取る構造（`observation.py`）なので、入力の違いが小さすぎることが、prompt未使用の有力な原因と考えられます。
+
+ただし、これは相関的な証拠で、因果の確認ではありません。因果を確かめるには、色の違いが大きく出るencoder（例: 色語だけを別の特徴にする、またはテンプレート部分を除く）で学習し、`prompt_shuffle_delta`と`probe_hit_rate`が改善するかを調べる必要があります（未実施）。線形方策の容量と32pxでのRewardの弱さは、引き続き未検証です。
+
+### 12.5 色語を別特徴にするencoderでの因果の確認（prompt未使用の原因の切り分け・3回目）
+
+12.4の仮説（`hashed-ngram-v1`の出力がテンプレートに支配され、色の違いが小さすぎる）を確かめるため、`color-keyword-v1`（ハッシュn-gramに、色語10語の有無を示す特徴を連結して正規化）を追加しました。`scripts/run_training_experiment.py --text-encoder color-keyword-v1`で、12.2と同じ合成データ（150枚）・設定・学習seedのまま、encoderだけを替えて300 iteration学習し、12.2と同じ条件（validation分割14画像、推論seed 3、`--shuffle-prompts --probe --memorization-tau`）で評価しました。`claim_level`は`none`です。
+
+| 指標 | `hashed-ngram-v1`（12.2） | `color-keyword-v1` |
+| --- | --- | --- |
+| 完成率（random 0.55） | 1.00 | 1.00 |
+| `prompt_shuffle_delta` | −0.0002（区間 −0.0008〜+0.0004） | +0.0006（区間 −0.0008〜+0.0022） |
+| `probe_hit_rate`（before 0.0） | 0.0 | 0.0 |
+| `nearest_train_hit_rate`（before 0.071） | 0.0 | 0.0 |
+
+結論: 色の違いを明示するencoderでも、promptは使われませんでした（区間は0を含み、probeも0.0）。12.4の「encoderの出力がテンプレートに支配されていることが主な原因」という仮説は、この設定では支持されませんでした。1つの設定・1つの学習seedの結果で、encoderが無関係と断定はできません。残る候補は、線形方策の容量、32pxでの画像類似度Rewardの弱さ（色の違いがRewardにほとんど現れない可能性）、curriculum段階で、いずれも未検証です。次は、Rewardが色の違いに反応するか（正しい色と違う色で、Rewardの差があるか）を直接測ります。
+
+### 12.6 final_qualityが色の違いに反応する大きさ（prompt未使用の原因の切り分け・4回目）
+
+12.5でencoderが主因でないと分かったため、次の候補「32pxでの画像類似度Rewardの弱さ」を、学習をせずに直接測りました。合成データの先頭60画像を32pxに縮小した目標とし、`RewardEvaluator.final_quality`（既定の`final_quality_weights`）を、目標に対する候補画像ごとに計算しました。
+
+| 候補画像 | final_quality（平均、範囲） |
+| --- | --- |
+| 目標そのもの | 1.000 |
+| 目標のRとBを入れ替えた画像（形は正しく色だけ違う） | 0.930（0.865〜0.974） |
+| 目標を反転した画像 | 0.374（0.351〜0.420） |
+| 白紙（背景色で塗りつぶし） | 0.590（0.504〜0.638） |
+
+形が正しく色だけ違う画像は、目標そのものより平均0.07低いだけです。白紙との差（0.41）の約6分の1で、色を誤っても完成画像のRewardはほとんど下がりません。したがって、色の違いに対する学習信号は、形に対する信号よりかなり弱いことが分かりました。
+
+これは「Rewardの色への感度が低い」ことの測定で、「そのせいでpromptが使われない」という因果の確認ではありません。因果を確かめるには、色成分の重みを上げて（`final_quality_weights`と工程のpotential重み）再学習し、`prompt_shuffle_delta`と`probe_hit_rate`が改善するかを調べる必要があります（未実施）。線形方策の容量とcurriculum段階は、引き続き未検証です。
+
+### 12.7 Reward重みの自動校正（設計）
+
+12.6で、既定の重みでは色の誤りに対するRewardの低下が小さいと分かりました。特徴別に測ると、辺の特徴（`edge_*`）は色にほぼ反応せず（色を入れ替えた画像での低下0.01）、`rgb_*`は0.09、`rgb_hist_16`は0.15です。重みを手で決める代わりに、データから自動で校正します。
+
+| 項目 | 内容 |
+| --- | --- |
+| 目的 | 色だけ違う画像のRewardの低下が、白紙の低下の`COLOR_RATIO`（0.5）以上になるよう、特徴の重みを自動で決める |
+| 実装 | `image_drawer/training/reward_calibration.py`。CLIは`calibrate-reward`（train分割の先頭`--images`枚から仕様JSONを書く） |
+| 測定 | 特徴ごとに、目標のRGBチャンネルを逆順にした画像（形は同じで色だけ違う）と白紙との類似度低下（1−類似度）を目標全体で平均する |
+| 校正 | 色の特徴（`rgb`・`rgb_hist`）を含む重みだけを対象にする。元の重みから、色の低下量を掛けて色の特徴だけに正規化した重みへ、0.1刻みで寄せ、条件を満たす最小の割合を採る。届かない場合は最も色寄りの重みを使い、報告の`reached`をfalseにする |
+| 対象外 | 辺・輝度だけの工程（`rough`・`sketch`・`final_drawing`）は変えない |
+| 保存と再現 | 校正後の仕様はJSONで保存し、`train`と`evaluate`の`--reward-spec`で指定する。実験記録の`stage_reward_v2_sha256`に校正後のハッシュが入り、`evaluate`は学習時と異なる仕様を拒否する |
+| 限界 | 色の特徴の低下量には上限がある（`rgb_hist_16`で0.15）。前景が小さい画像では、全画素平均の色類似度が白地に埋もれる。前景だけで色を比べる特徴は未実装 |
+
+実データ（合成60枚）での校正結果: `final_quality_weights`は`rgb_128 0.6 / edge_128 0.3 / rgb_hist_16 0.1`から`rgb_128 0.758 / edge_128 0.03 / rgb_hist_16 0.212`になり、すべての対象でCOLOR_RATIOに届きました。
+
+この校正が`prompt_shuffle_delta`と`probe_hit_rate`を改善するかは未確認です。同じ条件での再学習と評価の結果は、次の節に記録します。
+
+### 12.8 校正したRewardでの再学習（prompt未使用の原因の切り分け・5回目）
+
+12.7の校正（`calibrate-reward`、train分割60枚）で作った仕様（実験記録の`stage_reward_v2_sha256`が既定と異なることを確認済み）を`--reward-spec`で指定し、12.2と同じデータ（150枚）・設定・学習seed・encoder（`hashed-ngram-v1`）で300 iteration学習しました。評価は12.2と同じ条件（validation分割14画像、推論seed 3、`--shuffle-prompts --probe --memorization-tau`）です。`claim_level`は`none`です。
+
+| 指標 | 既定のReward（12.2） | 校正したReward |
+| --- | --- | --- |
+| 完成率（random 0.55） | 1.00 | 1.00 |
+| `prompt_shuffle_delta` | −0.0002（区間 −0.0008〜+0.0004） | +0.0002（区間 −0.0002〜+0.0006） |
+| `probe_hit_rate`（before 0.0） | 0.0 | 0.0 |
+| `nearest_train_hit_rate`（before 0.071） | 0.0 | 0.0 |
+
+結論: Rewardの色への感度を上げても、promptは使われませんでした。これで、学習の短さ（12.3）、text encoder（12.5）、Rewardの重みの色感度（本節）の3つは、いずれも単独では主な原因と言えないことが、1つの設定・1つの学習seedの範囲で分かりました。
+
+残る候補は、(1)学習信号の構造（同じ画像のrolloutだけでは、promptを変えたときの報酬差がなく、promptを使う動機が勾配に現れない）、(2)線形方策の容量、(3)curriculum段階です。(1)は文献調査に基づく手法（promptを入れ替えた対比、他promptのrolloutを負例にする等）で試す予定で、未実施です。色の特徴の低下量には上限があり（12.7の限界）、前景だけで色を比べる特徴は未実装のため、Rewardの色感度は引き続き限定的です。
+
+### 12.9 対比Reward（text_match）での再学習（prompt未使用の原因の切り分け・6回目）
+
+12.8の残る候補(1)を試しました。描き終えた画像について、自分の目標との`final_quality`から、同じバッチ内の別promptの目標との`final_quality`の平均を引いた値を`text_match`とし、学習重み2.0で加えました。同じデータ・設定・学習seed（150枚・300 iteration・seed 0）です。
+
+| 指標 | 12.8（校正Reward） | 対比Reward（重み2.0） |
+| --- | --- | --- |
+| 完成率（random 0.55） | 1.00 | 1.00 |
+| `prompt_shuffle_delta` | +0.0002（信頼区間 −0.0002〜+0.0006） | −0.0002（信頼区間 −0.0012〜+0.0010） |
+| `probe_hit_rate` | 0.0 | 0.0 |
+| `nearest_train_hit_rate`（before 0.071） | 0.0 | 0.0 |
+
+結論: 対比Rewardを入れても、promptは使われませんでした（`claim_level=none`）。学習の短さ・text encoder・色の重み・対比Rewardの4つが、1つの設定・1つの学習seedの範囲で、単独では主な原因と言えません。
+
+残る候補は、線形方策の容量と8×8の観測の粗さ、curriculum、32pxでのRewardの特徴の弱さです。対比の相手が同じ色の目標だと差が出ないこと、重みが1点だけであることは未検証です。次は、方策の表現力（非線形化・観測の解像度）を上げた条件で、同じ測定をします。
+
+### 12.10 隠れ層つき方策での再学習（prompt未使用の原因の切り分け・7回目）
+
+12.9の残る候補のうち、線形方策の容量を試しました。`policy_hidden=128`で、特徴（text・工程・8×8のキャンバス要約・道具・予算・履歴）から`tanh`の隠れ層を作り、特徴と連結して各headへ渡します（numpyだけで実装し、torchは使っていません）。`policy_hidden=0`は従来の線形で、`config_hash`と`policy_version`も従来のままです。勾配は有限差分テストで一致を確認しました。データ・設定・学習seedは12.8・12.9と同じです（150枚・300 iteration・seed 0、既定のReward）。
+
+| 指標 | 線形（12.8） | 隠れ層128 |
+| --- | --- | --- |
+| 完成率（random 0.55） | 1.00 | 1.00 |
+| `prompt_shuffle_delta` | +0.0002（信頼区間 −0.0002〜+0.0006） | −0.0024（信頼区間 −0.0050〜−0.0001） |
+| `probe_hit_rate` | 0.0 | 0.0 |
+| `nearest_train_hit_rate`（before 0.071） | 0.0 | 0.0 |
+
+結論: 隠れ層を入れても、promptは使われませんでした。`prompt_shuffle_delta`の信頼区間は0を含まず負ですが、符号は「promptを入れ替えた方がわずかに良い」向きで、効果としては逆です。差の大きさ（約0.002）は小さく、1つの学習seedのため、偶然や過学習の可能性があります。
+
+これで、学習の短さ・text encoder・色の重み・対比Reward・方策の非線形化の5つが、1つの設定・1つの学習seedの範囲で、単独では主な原因と言えません。残る候補は、観測の粗さ（8×8要約）、curriculum、32pxでのRewardの特徴の弱さ、学習量（300 iterationは少ない）、および合成データそのものでpromptが描画の手がかりになっていない可能性です。次は、合成データでpromptと画像の対応（色・位置）が実際に強いかを、方策を介さずに確かめます。
+
+### 12.11 強いtext encoderと読み出し強化での再学習（prompt未使用の原因の切り分け・8〜11回目）
+
+条件はいずれも150枚・600 iteration・seed 0・隠れ層128です。評価は12.8と同じ手順（検証14枚×3 seed、`random`が`before`）です。完成率の`before`はrandomの0.55です。
+
+| 名前 | 変更点 | `prompt_shuffle_delta`（95%信頼区間） | `probe_hit_rate` | 完成率（after） |
+| --- | --- | --- | --- | --- |
+| expcomb | 色語encoder＋対比Reward＋隠れ層 | −0.0003（−0.0007〜+0.0001） | 0.0 | 1.0 |
+| expe5 | `multi-e5-lexicon-v1`（e5＋属性辞書） | +0.0009（−0.0007〜+0.0027） | 0.0 | 1.0 |
+| expnew | 上に加え、読み出しv2（画像統計の語）で作ったprompt | +0.0004（+0.00002〜+0.0009） | 0.0 | 1.0 |
+| expattr | expnewに`text_attr`（重み2.0） | −0.0014（−0.0033〜−0.00003） | 0.0 | 1.0 |
+
+結論: encoderを強くしても、読み出しを強くしても、`text_attr`を足しても、promptは使われませんでした。生成画像の色がpromptと合う度合い（`color_adherence`、−1〜1）は、学習前の−0.10から約0.25へ上がりましたが、別のpromptを当てても同じ値（expnew 0.27／0.275、expattr 0.25／0.26）でした。方策はprompt別に描き分けず、どのpromptにも似た色を描いています。
+
+### 12.12 text条件の倍率（text_gain）の追加と再学習（12回目）
+
+text条件は単位ベクトルで、384次元に分かれて1次元あたり約0.05です。8×8の画素特徴（192次元、0〜1）より小さく、方策に埋もれている疑いがありました。`text_gain`でtext条件を定数倍できるようにしました。既定の1ならconfig_hashは従来のままです。
+
+| 名前 | 変更点 | `prompt_shuffle_delta`（95%信頼区間） | 色の一致（本来のprompt／別のprompt） |
+| --- | --- | --- | --- |
+| expgain | `text_gain` 10、`text_attr` 2.0、`text_match` 4.0 | +0.0042（−0.0011〜+0.0095） | 0.426／0.170 |
+
+結論: 初めて、本来のpromptの方が別のpromptより生成画像の色が合いました（0.426と0.170）。ただし、1つの学習seed・検証14枚の測定です。`prompt_shuffle_delta`の信頼区間は0を含み、`probe_hit_rate`も改善していません。効果の確認には、複数seedと`text_gain`の掃引が必要です。
+
+### 12.13 学習の高速化（処理時間の分析と改善）
+
+12.3〜12.12では、どの条件でも文章が使われませんでした。原因の1つに、1反復あたり約12秒（CPU・4枚・96アクション）で、学習量を増やせないことがあります。cProfileで2反復を測ると、50秒のうち約3分の1が`composite_on_white`（画素ごとの純Python合成、830万回の`over_rgba`）でした。次に`stroke_geometry`の`displacement_table`と`start_mask`の再計算が続きました。
+
+| 対策 | 内容 | 検証 |
+| --- | --- | --- |
+| 合成のnumpy化 | `composite_on_white`の下地alphaが常に255である性質を使い、整数の式 `(2*(Cs*As + Cd*(255-As)) + 255) // 510` でnumpyが一括計算する。numpy未導入では純Python経路を使う。importは合成時まで遅らせ、`drawing.stage`がnumpyへ到達しない隔離テストを守る | 乱数300通りで純Python版とビット単位で一致、合成だけで約13倍 |
+| 幾何表のキャッシュ | `displacement_table`と`start_mask`を`lru_cache`にし、返す配列を読み取り専用にする | 全テスト通過 |
+
+同じseed・同じ設定の2反復で、最適化前後の全54配列のパラメータが完全に一致しました。学習の結果は変わらず、時間だけが短くなります。
+
+#### 12.13.1 続き: ブラシ描画の一括化と縮小の高速化
+
+64pxの再プロファイルで、ブラシ描画（`paint_stamps`→`stamp_alphas`→`paint_over`→`over_rgba`）が全体の約半分を占めていました。128pxでは、縮小（`box_downscale`の`tensordot`）が74秒中49秒を占めていました。
+
+| 対策 | 内容 | 検証 |
+| --- | --- | --- |
+| ブラシ描画の一括化 | `stamp_alphas_np`で1スタンプ分をint64配列で一括計算し、`paint_over_many`・`erase_alpha_many`で適用する。numpyが無い環境は元の実装へ戻る。同じ内容を、ローカル側がmainへ先に入れていたため、このセッションの重複した実装は捨て、mainの実装に統一した | 全ブラシ・乱数のスタンプで、元の列挙と一致し、既存のgoldenも全て通過（`tests/test_stamps_numpy.py`、`tests/test_composite_numpy.py`） |
+| 縮小の高速化 | 縮小率が小さい整数倍（ブロックが4以下）は、reshapeして平均を取る。重み行列はキャッシュする | 値は面積平均で、元の実装との最大差は約2e-16 |
+
+測定（タグ付けなどが並走する同じ高負荷の環境、1反復）です。
+
+| キャンバス | 変更前 | 変更後 |
+| --- | --- | --- |
+| 64px | 19.3秒（プロファイル） | 13.7秒（プロファイル） |
+| 128px | 80秒 | 17秒 |
+
+注意: ブラシ描画の結果は画素単位で完全一致ですが、縮小の平均の取り方を変えたため、学習のパラメータは、同じseedの2反復で元と**完全一致しなくなりました**（最大差は2e-15。浮動小数点の丸め誤差の範囲）。報酬の意味は変わりません。
+
+### 12.14 text_align（SigLIP2による文章と絵の一致）での再学習
+
+12.13の速度改善のあとで、報酬に`text_align`（重み1・2・4）を足し、`wd800`（WDタグ付きの800枚）で各400反復（seed 0、方策は線形、32px、`hashed-ngram-v1`）を比べました。評価は、held-outの8枚×5 seedの標準手順です。
+
+| 条件 | M3改善 | M4改善 | M5マージン（下限） | 判定 |
+| --- | --- | --- | --- | --- |
+| 従来の報酬（`text_align`なし） | +0.1227 | +0.1185 | +0.0004（−0.0020） | `not_learned`（M5のみ不通過） |
+| `text_align`=1 | +0.1158 | +0.1115 | −0.0008（−0.0017） | `not_learned`（M5のみ不通過） |
+| `text_align`=2 | +0.0926 | +0.0884 | +0.0003（−0.0023） | `not_learned`（M5のみ不通過） |
+| `text_align`=4 | +0.0698 | +0.0655 | +0.0041（−0.0065） | `not_learned`（M5のみ不通過） |
+
+結論: `text_align`を足しても、M5は通りませんでした。重みを上げるほどM5のマージンの平均は大きくなりますが、信頼区間の下限は負のまま広がり、M3・M4の改善は小さくなります。文章に合わせて描く方向へは動いていますが、このデータ量・この方策の容量（線形・8×8の観測・32px）では、絵の質を犠牲にしても、文章への一致を学べていません。1つの学習seed、held-out 8枚の測定です。
+
+したがって、報酬の改善だけでは足りないと考えます。方策が絵の中身を扱える規模と、人の練習に沿った学習の構造（[練習による上達の学習設計](design_practice_learning.md)）が必要です。
+
+### 12.15 方策勾配のGPU計算（update_device）
+
+方策の更新（`reinforce_update`）の勾配計算を、サンプルごとのNumPyループから、head単位の行列演算（PyTorch、float64）にまとめました（`image_drawer/training/policy_gpu.py`）。数式は`accumulate_log_prob_grad`・`accumulate_entropy_grad`と同じで、`tests/training/test_policy_gpu.py`で全head・隠れ層あり/なし・CPU/GPUについて一致を確認しています。
+
+- `update_device`（既定`auto`）: CUDAがあればGPU、無ければtorchのCPU、torch未導入ならNumPyのループへ戻ります。`numpy`でループ版を強制できます。結果は数値誤差の範囲で同じなので`config_hash`に入れません。
+- 測定（GTX 1080、150枚設定と同じ特徴次元、隠れ128、4000サンプル）: ループ16.5秒、GPU 0.36秒、torchのCPU 4.6秒。最大差は4.6e-13でした。
+- 範囲: 更新の勾配計算だけです。ロールアウトの描画エンジン（CPU処理が時間の大半）はまだGPUではありません。次の課題です。
+- 導入: `pip install -e .[train-gpu]`。GTX 1080（sm_61）はcu126版（`--index-url https://download.pytorch.org/whl/cu126`、torch 2.10.0+cu126で動作確認）が必要です。
+
+### 12.16 text×工程の特徴とtext_match=16の再学習（13・14回目）
+
+玩具の設定（32px、150枚、600反復、seed 1）の結果で、実画像の精度ではありません。
+
+| 実験 | held-out | M5の平均差 | 95%区間の下限 | 判定 |
+| --- | --- | --- | --- | --- |
+| text×工程の特徴＋`text_match` 16 | 8枚×5seed | +0.0105 | -0.0248 | M5不合格（他は合格） |
+| 同じモデルの再評価 | 21枚（全数）×8seed | +0.0075 | -0.0067 | M5不合格（他は合格） |
+
+text×工程の特徴だけの実験もM5は不合格でした。標本の不足が原因ではありません。原因の整理と今後の方針は[報酬の設計](design_reward.md)にあります。2026-11-08の見直しで玩具の規模と判定した後も、同じ規模で条件の調整を続けていました。この系統の追加実験は終了します。

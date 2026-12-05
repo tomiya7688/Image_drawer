@@ -4,6 +4,8 @@
 
 # 画像学習の前処理設定
 
+> **Datasetの登録は[画像だけのDatasetを登録する](image_dataset.md)の`register`が基本です。** 外部ホストへ画像を送る設定の三重の許可と送信の記録は、その「外部モデルを使う抽出器の設定」にあります。この文書の`image-drawer-preprocess`は、`--image`が設定とモデルの動作を1枚で確認する診断用、`--dataset`が登録済みDatasetをローカルのモデルだけで作り直す処理です。
+
 学習素材として指定するのは**画像だけ**です。Caption（自然言語の画像説明）と
 Tagger（カテゴリ別のタグ抽出）は同じ画像から**独立して両方実行**します。
 タグ、TXT、補助説明、手描きの制作履歴を追加で用意する必要はありません。
@@ -40,6 +42,13 @@ VRAM 8GB/32GB RAM実機での性能と対応率の実測は未実施です。
 image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json --dataset E:\datasets\my-drawings --seed 11
 ```
 
+`--dataset`は登録済みDatasetの`caption`・`tags`・学習プロンプトを**上書き**します。分割(train/test)と目標画像は変えません。
+
+この処理は三重の許可と送信の記録を持たないため、**ローカルのモデルだけ**を使えます。次のどれかがあると、画像を読む前に停止します（検証モデルも対象です）。
+
+- 接続先のホストが`localhost`・`127.0.0.1`・`::1`以外
+- `"data_egress": "external"`を宣言した接続（`localhost`で外へ転送するプロキシを含む）
+
 タグが失敗した画像もCaptionの実行を試みます。どちらか失敗すれば、その画像にはダミープロンプトを作らず、理由を保存します。タグの重複・明白な矛盾を調整する既定のPromptComposerは暫定ルールであり、自由登録したFormatterに差し替えできます。
 
 ## TextEncoderの選択・CPUフォールバック
@@ -47,11 +56,11 @@ image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json
 通常設定では`paraphrase-multilingual-MiniLM-L12-v2`の384次元埋め込みを使用し、まずGPU、その後は**同じモデルをCPUで実行**します。異なる埋め込みモデルへの切替は学習済みcheckpointとの互換性が保証されないため、自動で混ぜません。
 
 ```powershell
-python -m pip install -e ".[text-encoder]"
+python -m pip install -e ".[sentence-encoder]"
 image-drawer-text-encode --settings docs/users/preprocessor_settings.example.json --prompt "赤いリンゴが1つ"
 ```
 
-このCLIはTextEncoder単体の検査用で、現時点では描画PolicyのTrainerへは接続されていません。
+このCLIはTextEncoder単体の検査用で、描画Policyの学習には接続していません。描画Policyが使う文章の特徴は別の実装（[training/text_encoder.py](../../image_drawer/training/text_encoder.py)など）で、追加の依存も別の`.[text-encoder]`（ONNXのe5）です。
 
 ## 画像1枚から結果を出す
 
@@ -89,6 +98,8 @@ Pythonからは`PreprocessorRegistry`の`register_caption()`、
 `register_adapter()`で独自処理を登録できます。
 JSONから任意のPythonコードをimport・実行しません。
 
+開発者向けの`register_prompt_formatter()`は廃止予定です。診断用の`training_prompt`と`--dataset`の処理だけで使われ、`register`の経路では使われません。
+
 ## 限界
 
 - どのモデルもNSFWを含むあらゆる画像を拒否しないとは保証できません。
@@ -96,7 +107,7 @@ JSONから任意のPythonコードをimport・実行しません。
 - 元画像の内容を理解したことと、人間の自然なプロンプトに忠実に描けることは
   別の検証項目です。
 - 実モデルによるGPU推論とSFW/成人NSFWごとの拒否率・精度ベンチマーク、
-  Dataset・TrainerとのEnd-to-End連携、GUI設定画面は未完成です。
+  実モデルを使ったDatasetから学習までの通し確認と、GUI設定画面は未完成です。
 - モデルの重みはImage_drawer本体に含めません。モデルごとの
   ライセンスと配布条件は各配布元で確認してください。
 

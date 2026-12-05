@@ -30,7 +30,17 @@
 ## コードレビューから入る
 
 - [ソースコードガイド](source_code_guide.md)
-- [既存コードと設計の整合監査](design_audit.md)：再利用できる機能、直す契約、未実装の一覧。
+- [品質と導線の見直し](design_quality_review.md)：現状の手抜き箇所、学習・推論ユーザーの導線、直す順序（最新）。
+- [練習による上達の学習設計](design_practice_learning.md)：人が反復練習して上達する過程を学習にする設計。自作の描き順、模写・記憶・想像の段階、反復練習の予定表。
+- [規模の引き上げ設計](design_scale_up.md)：玩具の規模から実用の規模へ上げる段階、処理量の実測、破綻の審査員。
+- [報酬の設計](design_reward.md)：学習の段階ごとの報酬と、学習に使う前に実画像で報酬を検定する条件・測定。
+- [色の粒度と許容幅](design_color_granularity.md)：色鉛筆24色の粒度で、色の指示と絵の一致をなめらかに採点する（複数色名は中間を目標）。
+- [髪の部位指定](design_hair_parts.md)：前髪・後ろ髪・インナーカラー・ツートン・髪型を、部位ごとの色と塗り方として取り出す。
+- [部位層の計画と色の制限](design_part_layers.md)：部位の指定を描画の層と、層ごとに許す色番号として実現する。
+- [プロンプトのタグ解決](design_ja_tags.md)：日本語・英語を意味の合うDanbooru系タグへ解決する（文とタグの分離、規則、辞書、意味検索）。
+- [先行研究と、人間の描き方の知識](design_prior_work_and_drawing_knowledge.md)：近い手法の整理と、描画の基本知識を制約・報酬へ落とす計画。
+- [プロンプト解釈部の調査](prompt_interpreter_survey.md)：他モデルのテキスト条件付けの調査と、解釈部の強化方針。
+- [既存コードと設計の整合監査](design_audit.md)：再利用できる機能、直す契約、未実装の一覧（S0当時の記録）。
 
 ## 設計
 
@@ -49,6 +59,7 @@
 - [Dataset3パス→TextEncoder→描画学習の境界と自動オフロード](dataset_preprocessing_text_encoder_v1.md)
 - [画像数・分割・seed・Caption拒否率のテスト計画](training_scale_test_v1.md)（[機械可読契約](training_scale_test_v1.json)）
 - [評価結果の保存形式](score_sets.md)
+- [汎化評価プロトコル（S5）](design_evaluation_protocol.md)と[報告書スキーマ](schemas/eval_report_v1.schema.json)
 - [MVP範囲](mvp.md)
 
 ## AI / 探索

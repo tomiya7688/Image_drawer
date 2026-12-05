@@ -10,7 +10,9 @@ from .core import (
     normalize_prompt,
     parse_scene,
 )
-from .dataset_pipeline import DatasetPreprocessingReport, preprocess_dataset
+
+# dataset_pipelineはimage_drawer.datasetに依存し、datasetはこのpackageに依存するため、ここでは読み込まない(循環importになる)。
+# 使う側はimage_drawer.prompting.dataset_pipelineから直接importする。
 from .joycaption import JoyCaptionVisionProvider
 from .openai_compatible import OpenAICompatibleVisionProvider
 from .prompt_composer import ComposedPrompt, PromptComposer
@@ -42,7 +44,6 @@ from .tagging import (
 
 __all__ = [
     "ComposedPrompt",
-    "DatasetPreprocessingReport",
     "EncodedText",
     "ExtractionAttempt",
     "ExtractionResult",
@@ -72,6 +73,5 @@ __all__ = [
     "VisionTaggerProvider",
     "load_text_encoder_from_settings",
     "normalize_prompt",
-    "preprocess_dataset",
     "parse_scene",
 ]

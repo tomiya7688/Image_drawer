@@ -66,6 +66,10 @@ def resolve_parameters(step: StepSpec, registry: StepRegistry) -> dict[str, Any]
             raise WorkflowValidationError(
                 f"{step.id}: parameter {name} must be one of {parameter_spec.choices}"
             )
+        if parameter_spec.minimum is not None and value < parameter_spec.minimum:
+            raise WorkflowValidationError(
+                f"{step.id}: parameter {name} must be at least {parameter_spec.minimum}"
+            )
         resolved[name] = value
 
     return resolved

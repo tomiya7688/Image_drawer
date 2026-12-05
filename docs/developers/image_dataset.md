@@ -18,9 +18,23 @@
 | `ingest.py` | 登録、`cache_key`、キャッシュ、品質警告、グループ単位の分割 |
 | `manifest.py` | `DatasetManifest`の保存・読込・ハッシュ検証、`iter_samples` |
 | `models.py` | `TrainingImage`、`ExtractorInfo`、`PolicyInput`、`RewardTarget` |
-| `cli.py` | `image-drawer-dataset`（`register`、`extractors`、`show`） |
+| `cli.py` | `image-drawer-dataset`（`register`、`extractors`、`show`。`register`は`--extractor-settings`、`--allow-external-upload`、`--dry-run`） |
+| `extraction.py` | 抽出器の呼び出しと結果のキャッシュ。`extractor_failed`を含む結果は保存しない |
+| `prompting_adapters.py` | `image_drawer.prompting`のPipelineを抽出器として包む（`PromptingCaptionExtractor`・`PromptingTagExtractor`・`register_prompting_extractors`） |
+| `png_encode.py` | 外部へ送る正規化後の画像を、メタデータなしPNG（8MiB以下）にする |
+| `egress.py` / `upload_plan.py` | 外部送信の許可（Datasetの`dataset_config.json`・実行時の許可）、`egress.jsonl`の追記、`--dry-run`の集計 |
 
-**未実装**: 学習済みモデルを使うタグ・説明文の抽出器。基本の抽出器は画素の統計だけで、画像の内容を理解しません。
+学習済みモデルを使う抽出器は、`image_drawer.prompting`をアダプタ経由で登録して使います（[統合設計](design_data_pipeline_integration.md)）。基本の抽出器は画素の統計だけで、画像の内容を理解しません。
+
+### 任意の拡張（後方互換）
+
+抽出器は次のメソッドを**持っていれば**使われます。持たない抽出器は従来どおりです。
+
+- `extract_with_trace(image)`: `(結果, trace)`を返す。`trace`は`TrainingImage.extraction_trace["caption" / "tags"]`に保存されます（選ばれたモデル、`attempts`、`verifier_status`、`egress`＝送信の有無とホスト名）。
+- `extract_variants(image)`: `{"short", "standard", "detailed"}`を返す。`TrainingImage.caption_variants`に保存され、PromptBuilderは**v2**（タグを文へ追記しない）になります。v2のcache_keyはv1と別です。
+- `iter_samples(dataset_dir, split, *, prompt_variant="standard", variant_seed=None)`: `variant_seed`を指定すると、`SHA256("{seed}:{image_id}")`から短文40%・標準文40%・詳細文20%を決定的に選びます。
+- タグの`in_prompt`が`false`のもの（rating・作品名・画風・meta）は、v1のPromptBuilderでも文に使いません。
+- 新しい項目が空のときは`dataset_hash`の計算に含めないため、古いmanifestはそのまま読めます。
 
 ## 抽出器の契約
 
@@ -54,6 +68,26 @@ splitは`SHA256(seed:group_id)`から決定的に割り当て、train 8割・val
 - `RewardTarget`は目標画像のパスとハッシュを持ち、**Trainerの評価器だけ**が読みます。
 
 型が分かれていることは、Policyが目標画像を見ないことの**必要条件**であって、十分条件ではありません。Policy側のコードが`RewardTarget`を受け取らないことは、S3のTrainerのテストで確認します。
+
+## 開発用画像の取得（pixivランキング）
+
+学習とテストに使う画像が手元に無い開発者のため、`scripts/fetch_pixiv_ranking.py`でpixivのランキングから画像を集められます。成果物は公開せず、非公開の学習・実装テストにだけ使います。
+
+- 取得対象は全年齢向けの単独イラストだけです。ログインは使いません。
+- サーバー負荷を避けるため、リクエスト間隔の既定は3秒です。短くしないでください。拒否や429が返った場合は再試行せず打ち切ります。
+- 画像は非可逆webp（quality 85）に変換して`data/pixiv/images/`へ保存します。出典（作品ID・タグ・作者名・ランキング種別）は`data/pixiv/index.jsonl`に残します。`data/`はGit管理外です。
+- 取得済みの作品は再取得しません。途中で止めても同じコマンドで再開できます。旧形式のjpg・pngは起動時にwebpへ変換します。
+- `index.jsonl`のタグは参考情報です。学習の入力は画像のみで、タグはDatasetの抽出器が自動で作ります。
+
+## 受け渡しリポジトリからの画像の取り込み
+
+非公開データは、受け渡し用リポジトリ`data_transfar`（`RULES.md`）経由で届きます。クラウド環境はストレージの上限が厳しいため、受け取った画像は`scripts/ingest_transfer.py`で非可逆webp（quality 85）にして保存します。
+
+- アーカイブ（tar・zip）の画像を、展開せずにメモリ上でwebpへ変換します。元のjpg・pngはディスクへ書きません。保存先は`data/received/<名前>/`で、Git管理外です。
+- `--sha256`に`TRANSFER_LOG.md`のハッシュを渡すと、取り込み前に照合します。一致しない場合は何も保存せず失敗します。
+- 変換に失敗した画像があると、終了コード1で終わり、受け取ったアーカイブは削除されません。`--delete`は全件成功したときだけ元のアーカイブを消します。
+- 画像以外のファイルは保存しません。アーカイブ内の絶対パスと`..`は拒否します。
+- 取り込み後は、`data_transfar`側で履歴削除とブランチ削除を行います（`RULES.md`の手順4・5）。この操作には書き込み権限とユーザーの許可が必要です。
 
 ## 制限
 

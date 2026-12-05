@@ -7,13 +7,14 @@ import unicodedata
 from dataclasses import dataclass
 
 from .core import PromptExtractionError, SceneDescription, normalize_prompt
+from .tag_taxonomy import CATEGORY_ORDER
 from .tagging import PreparedTags
 
 COMPOSER_VERSION = "prompt-composer-v2"
 _TAG_THRESHOLD = 0.85
-_ALLOWED_CATEGORIES = frozenset(
-    {"general", "clothes", "pose", "expression", "background", "situation"}
-)
+# 絵の中身を表す区分だけを本文へ足す。区分表(tag_taxonomy)が髪・顔などへ分けるので、そこから作る。
+# 画風(style)は本文へ足さない。meta・rating・copyright・characterはCATEGORY_ORDERに含まれない。
+_ALLOWED_CATEGORIES = frozenset(CATEGORY_ORDER) - {"style"}
 _JP_ALIASES = {
     "red apple": "赤いリンゴ",
     "apple": "リンゴ",
@@ -96,21 +97,15 @@ class PromptComposer:
                 withheld.append((tag.label, "filtered_by_formatter"))
                 continue
             phrase = _JP_ALIASES.get(label) if has_japanese else label
+            # 日本語のCaptionには、訳語がないタグ(意味が曖昧な英語)を混ぜない。
             if not phrase:
-                withheld.append((tag.label, "untranslated_tag"))
+                withheld.append((tag.label, "not_mapped_to_natural_japanese"))
                 continue
-            if any(
-                opposite.casefold() in normalized
-                for opposite in _OPPOSITES.get(label, ())
-            ):
+            if any(opposite.casefold() in normalized for opposite in _OPPOSITES.get(label, ())):
                 withheld.append((tag.label, "conflicts_with_caption"))
                 continue
             if phrase.casefold() in normalized or label in normalized:
                 included.append(tag.label)
-                continue
-            # 意味が曖昧な未知の英語Tagを日本語Captionに混ぜない。
-            if has_japanese and label not in _JP_ALIASES:
-                withheld.append((tag.label, "not_mapped_to_natural_japanese"))
                 continue
             delimiter = "、" if has_japanese else "; "
             text += delimiter + phrase

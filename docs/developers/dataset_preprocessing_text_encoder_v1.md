@@ -1,6 +1,6 @@
 > **対象読者：** Dataset前処理、TextEncoder、DrawingPolicy、Trainer、CIの開発者
 > **目的：** Dataset全体への3パス処理と画像から文章条件、白紙描画学習までの境界を確定する
-> **状態：** 前処理・TextEncoderのAPIと単体テストを実装。TrainerとのEnd-to-End学習は未完成。
+> **状態：** 前処理とTextEncoderのAPI・単体テストを実装。このTextEncoderは描画Policyの学習に未接続。
 
 # Datasetの3段前処理 → TextEncoder → 自己描画学習
 
@@ -84,13 +84,13 @@ TextEncoderは自然文をベクトルへ変換するだけで、画像を解説
 あらかじめ学習した投影Adapterを使い互換性を検証する。
 
 モデルrevisionは実際のcommit SHAへ固定して実験を再現すること。
-学習と生成は同一の`TextConditionEncoder`/正規化ルールを使い、
-checkpointの`feature_space_id`と次元が一致しない場合は停止する。
+接続する場合は学習と生成で同一のEncoderと正規化ルールを使い、
+checkpointの`feature_space_id`と次元が一致しなければ停止する（未実装）。
 
 動作確認のCLI：
 
 ```powershell
-python -m pip install -e ".[text-encoder]"
+python -m pip install -e ".[sentence-encoder]"
 image-drawer-text-encode --settings docs/users/preprocessor_settings.example.json --prompt "赤いリンゴが一つ"
 ```
 
@@ -117,8 +117,9 @@ TrainerのPolicyが読むのは`prompt→text_condition`と**自身の描画状�
 正解画像のピクセル/特徴量/差分/Rewardは同一rolloutのPolicyの入力へ渡さず、
 Evaluator/Trainerだけが参照する。
 
-今回の実装はDataset3パス・Composer・TextEncoder/互換性検証・CLIまで。
-`image_drawer/training/`の学習本体がまだ存在しないため、
-「学習前後で実際に絵を描いて改善した」とは主張しない。
-学習器を接続するときは[Trainer設計](design_trainer.md)に従い、
-学習/推論でTextEncoderが一致するテストと、8GB VRAM実機での学習メモリ計測を追加する。
+このTextEncoderの実装は、Dataset3パス・Composer・特徴抽出と互換性検証・CLIまでです。
+描画Policyの学習（`image_drawer/training/`）は別の文章特徴（`training/text_encoder*.py`、追加依存は`.[text-encoder]`）を使います。
+2系統の統合は未決事項です。接続するときは[Trainer設計](design_trainer.md)に従い、
+学習と推論でEncoderが一致するテストと、8GB VRAM実機での学習メモリ計測を追加します。
+
+`image-drawer-preprocess --dataset`はローカルのモデルだけを受け付けます。接続先が外部のホスト、または`data_egress: external`を宣言したモデル（検証モデルを含む）があると、画像を読む前に停止します。外部へ送る場合は`register`の[三重の許可](../users/image_dataset.md)を使います。

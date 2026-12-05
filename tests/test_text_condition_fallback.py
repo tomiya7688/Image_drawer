@@ -117,22 +117,10 @@ def test_developer_can_register_custom_text_encoder_without_arbitrary_json_impor
         lambda entry: FakeEncoder(entry["id"], "ok", events),
     )
     encoder = registry.build(
-        {
-            "text_encoder": {
-                "providers": [
-                    {"id": "custom", "adapter": "custom-test-provider"}
-                ]
-            }
-        }
+        {"text_encoder": {"providers": [{"id": "custom", "adapter": "custom-test-provider"}]}}
     )
     assert encoder.encode("赤いリンゴ").encoder_id == "custom"
     with pytest.raises(ValueError, match="未登録"):
         TextEncoderRegistry().build(
-            {
-                "text_encoder": {
-                    "providers": [
-                        {"id": "bad", "adapter": "python:unsafe.module"}
-                    ]
-                }
-            }
+            {"text_encoder": {"providers": [{"id": "bad", "adapter": "python:unsafe.module"}]}}
         )

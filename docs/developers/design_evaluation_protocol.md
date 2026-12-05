@@ -2,7 +2,7 @@
 >
 > **目的:** Issue #72（S5）の実装設計を定める。同じ条件で学習前後を再現し、未見画像・未見promptで改善を確認する手順と、「高精度」と公表してよい条件・してはいけない条件を、検証できる形で決める。
 >
-> **状態:** 設計書。この文書の`image-drawer-evaluate`、指標、報告書、ゲートは**まだ実装されていない**。Policy、Trainer、Reward、Controllerも未実装のため、現時点では学習の効果を測定した結果は存在しない。文書が揃ったこと、CIが通ることは、モデルが絵を描けること、学習で上達したことを意味しない。
+> **状態:** 設計書。`image-drawer-evaluate`、指標、報告書、ゲートは`image_drawer/generalization/`に実装済みです（`useful_stroke_rate`の実行配線、OpenCLIP系の独立指標を除く。`prompt_shuffle_delta`は`run --shuffle-prompts`、`probe_hit_rate`は`run --probe`、`nearest_train_hit_rate`は`memorization-tau`と`run --memorization-tau`、`generalization_gap`は`run --split train --max-items N`と`report --train-run`で配線済み）。実checkpointでの評価は未実測です。Policy、Trainer、Reward、Controllerも未実装のため、現時点では学習の効果を測定した結果は存在しない。文書が揃ったこと、CIが通ることは、モデルが絵を描けること、学習で上達したことを意味しない。
 
 # 汎化評価プロトコルの実装設計（S5）
 
@@ -95,13 +95,17 @@ S2の制限として、新しい画像の追加で既存画像の`group_id`と`s
 | `train_group_ids_sha256` | 分離の確認用 |
 | `eval_set_sha256` | 上記全体のハッシュ |
 
+`items`はimage_id順、`probes`はテンプレートの記載順で保存し、この順序も`eval_set_sha256`の対象です（順序を変えるとハッシュが変わります）。`prompt_seen_in_train`は`prompt`と同様に空白と大文字小文字を揃えた文字列（`normalize_prompt`）で判定し、`items[].prompt`自体は元の文字列を保持します。
+
+構成的な未見promptのテンプレートは、`probe_id`、`base_image_id`、`attribute`、`original`、`replacement`を持ちます。`original`が英数字と下線だけの語なら、前後が英数字・下線でない位置だけに一致させ（`cat`は`certificate`に一致しない）、日本語など空白で語を区切らない文字列は大文字小文字を区別する完全一致の部分文字列とします。どちらも基準itemのpromptにちょうど1回だけ現れる必要があり、そうでなければ拒否します。
+
 Datasetが後で変わっても、`eval_set`は変更しません。新しい画像を加えた評価は、新しい`eval_set_id`で行います。
 
 ### 3.4 固定したtestを調整に使わない規則
 
 1. **禁止**: testの目標画像、抽出文、得点、人間評価を、学習、抽出器の選択、Reward重み、ハイパーパラメータ、checkpointの選択、停止条件、評価用テンプレートの修正に使うこと。
 2. **凍結宣言**: test評価の前に`freeze_manifest.json`を保存します。内容は、`after`と`before`のcheckpointのSHA-256、コードのgit commit、Rewardと指標のversionと設定のSHA-256、`eval_set_sha256`、推論seed、`max_actions`、分析計画のSHA-256です。
-3. **1回だけ実行**: `image-drawer-evaluate run --split test`は`--freeze-manifest`を必須とし、無ければ拒否します。実行は`test_ledger.jsonl`（追記専用）に、`eval_set_id`、凍結宣言のSHA-256、日時を記録します。
+3. **1回だけ実行**: `image-drawer-evaluate run --split test`は`--freeze-manifest`を必須とし、無ければ拒否します。実行は`test_ledger.jsonl`（追記専用）に、`eval_set_id`、凍結宣言のSHA-256、日時を記録します。凍結宣言の`eval_set_id`と`eval_set_sha256`が評価集合と一致しなければ拒否します。帳簿の読込から追記までは、ロックファイル（`<帳簿>.lock`）で排他にします。壊れた行や必須キーの欠けた行は、`LedgerError`（終了コード2）にします。
 4. **再実行の扱い**: 同じ凍結宣言の再実行は、決定性の確認だけに使い、結果の選択に使いません。**同じ`eval_set_id`に対して別の凍結宣言でtestを実行すると、帳簿が`retest`を付け、その`eval_set`の結果は公表条件（10節）を満たしません**。新しいtest集合が必要です。
 5. **汚染の扱い**: 規則に反してtestの結果を調整に使った場合、その`eval_set`は`contaminated`として記録し、以後の公表に使いません。
 
@@ -192,9 +196,9 @@ Controllerは規則を満たさないActionを受理しないため、**受理�
 | 指標 | 式・手順 |
 | --- | --- |
 | `prompt_shuffle_delta` | `test`の項目`i`のpromptを、別の項目`j`（固定乱数で選ぶ）のpromptに入れ替えて生成し、`score(正しいprompt) − score(入れ替えたprompt)`の平均。0以下ならpromptを使っていない疑い |
-| `probe_hit_rate` | 構成的なprobe（例: 「赤い」と「青い」）で、指定した色の面積が背景を除いて最大となる割合。色名は固定256色の最近傍で判定する。個数・位置は後続のprobeで追加 |
-| `nearest_train_hit_rate` | 生成画像`I`について、`train`の目標画像のうち最も近いもの（独立指標の距離で距離`d`）が閾値`τ`未満となる割合。記憶・コピーの疑いの検出（`τ`は`validation`で設定して凍結） |
-| `generalization_gap` | `gain_train − gain_test`（`gain`は`after − before`の平均） |
+| `probe_hit_rate` | 構成的なprobe（例: 「赤い」と「青い」）で、指定した色の面積が背景を除いて最大となる割合。色名は固定256色の最近傍で判定する。個数・位置は後続のprobeで追加。実装のprobeは`controls.PROBES`の4つ（赤い・青い・緑の・黄色い）で、目標画像は使わずpromptだけで同じ推論seedの生成を行う。完成しなかった生成は命中に数えず分母に残す |
+| `nearest_train_hit_rate` | 生成画像`I`について、`train`の目標画像のうち最も近いもの（独立指標の距離で距離`d`）が閾値`τ`未満となる割合。記憶・コピーの疑いの検出（`τ`は`validation`で設定して凍結）。実装では、距離を`1 − heldout_ssim64`とし、`τ`を`image-drawer-evaluate memorization-tau`が決める（`validation`の各目標画像から`train`の目標画像までの最小距離の下側5%点。「未見の実画像でも普通は届かない近さ」までの接近をコピーの疑いと数える）。`run --memorization-tau tau.json`は各生成の最小距離を`nearest_train_distance`に記録し、`τ`と`train`の件数を`RunOutput.memorization`へ保存する。命中は距離が`τ`未満で、完成しなかった生成は命中に数えず分母に残す。`test`の結果を見て`τ`を変えない |
+| `generalization_gap` | `gain_train − gain_test`（`gain`は`after − before`の平均）。実装では、`run --split train --max-items N`（画像IDの昇順で先頭N件。Nは`test`と同数にする。台帳・凍結宣言は不要で、公表の根拠にしない比較用）の結果を`report --train-run`に渡し、ITT（失敗は白紙得点）の画像ごとの平均の平均で`gain`を求める。信頼区間（`ci95`）は、`train`と`test`をgroup単位で独立に復元抽出した差の95%区間（`compare`と同じ再抽出回数・乱数の種） |
 
 ### 6.7 失敗の集計
 
@@ -411,6 +415,18 @@ gain(i) = (1/K) Σ_k [ metric(after, i, k) − metric(before, i, k) ]
 | 5 | [Controller契約](stage_controller_contract_v2.md)は、Controllerが規則違反のActionを受理しないとする | 「受理済みActionの遵守率」を成果にせず、提案レベルの率と独立した`StageAuditor`で測る | 構造上100%になる値は、モデルの能力を示さない |
 | 6 | [Policy精度仕様](drawing_policy_accuracy_v1.md)の5節は未見のprompt（赤／青、一つ／二つ、左／右）の検査を求める | 構成的な未見promptを`prompt_probes_v1.json`の評価資産として定義し、`probe_hit_rate`と人間評価で測る | 評価の入力をユーザーに求めない |
 
+### 11.1 未決事項E1の決定（S5-5）
+
+独立指標`heldout_*`は次のとおり決めます。`metrics_v1`として凍結します。
+
+| 指標 | 扱い | 内容 |
+| --- | --- | --- |
+| `heldout_ssim64` | 必須 | 64×64の輝度で、8×8の重ならないブロックのSSIMを平均した値。学習のRewardと解像度・特徴が異なる。追加の依存はない（NumPyとPillow） |
+| `heldout_openclip_image` | 任意 | OpenCLIPの画像間コサイン類似度。`openclip` extraと重みがある場合だけ測る |
+| `heldout_openclip_text` | 任意 | 画像と文章のCLIP一致度。同上 |
+
+任意の指標を測れない場合、報告書の`unverified`に書き、測ったことにしません。G5の「`heldout_*`の少なくとも1つが改善」は、測定した指標について判定します。`nearest_train_hit_rate`の距離にも`heldout_ssim64`の差（1−SSIM）を使います。
+
 ## 12. 再現コマンド（実装後の仕様）
 
 以下は設計案です。実装前には実行できません。実行ディレクトリはリポジトリのルート、`python -m pip install -e ".[dev]"`済みを前提とします。
@@ -541,7 +557,7 @@ image-drawer-evaluate human-collect --pack reports/eval/human_pack --responses r
 
 ## 14. 実装手順（PRの分割）
 
-1PRは1つの目的で、変更は500行以下を目安にします。パッケージは`image_drawer/generalization/`とし、既存の`image_drawer/evaluation/`（Workflowの候補選択用）と混ぜません。
+1PRは1つの目的で、変更は500行以下を目安にします。パッケージは`image_drawer/generalization/`とし、既存の`image_drawer/evaluation/`（Workflowの候補選択用）と混ぜません。実装済みのPRは S5-1〜S5-8 です（S5-9は本書の再現手順と[ユーザー向け手順](../users/evaluation.md)）。
 
 | PR | 目的 | 主な内容 | 前提 |
 | --- | --- | --- | --- |
@@ -561,7 +577,7 @@ S5-1、S5-2、S5-3はS3のPolicyやTrainerを待たずに進められます。S5
 
 | ID | 内容 | 決める場所 |
 | --- | --- | --- |
-| E1 | 独立指標`heldout_*`の最終的な採用（SSIM、OpenCLIP画像間、画像と文章のCLIP）と依存の入れ方（extra） | S5-5 |
+| E1 | 決定済み（11.1節）。`heldout_ssim64`を必須、OpenCLIP系を任意とする | S5-5 |
 | E2 | 暫定値の根拠（test 100グループ、seed 3/5個、人間評価N_h=100など）。検出力の計算で見直す | 最初の実験の前 |
 | E3 | Rewardの成分名・範囲・画像の正規化（S3が未freeze） | S3 |
 | E4 | 色・個数・位置のprobeのうち、個数と位置の自動判定手段 | S5-5。判定できない間は人間評価のみで測る |

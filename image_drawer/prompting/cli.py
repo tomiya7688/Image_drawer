@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
             return 1 if report.failures else 0
         result = registry.build().preprocess_file(args.image)
+    except KeyError as exc:
+        parser.exit(2, f"設定に必須項目がありません: {exc}\n")
     except (ValueError, OSError, PromptExtractionError) as exc:
         parser.exit(1, f"前処理に失敗しました: {exc}\n")
 

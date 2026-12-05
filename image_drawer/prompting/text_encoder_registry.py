@@ -49,9 +49,7 @@ class TextEncoderRegistry:
 
     @staticmethod
     def _hashed_ngram(entry: dict) -> HashedNgramTextEncoder:
-        return HashedNgramTextEncoder(
-            encoder_id=entry["id"], dimension=entry.get("dimension", 64)
-        )
+        return HashedNgramTextEncoder(encoder_id=entry["id"], dimension=entry.get("dimension", 64))
 
     # {
     #   責務: [build: エンコーダーを指定順に構成し、意味空間の互換性を検証する]

@@ -8,9 +8,9 @@ import os
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, QualityIssue
+from image_drawer.dataset.egress import is_external_provider
 
 from .core import PromptExtractionError, SceneDescription, Subject, _detect_mime
 from .prompt_composer import COMPOSER_VERSION, PromptComposer
@@ -94,8 +94,7 @@ def _restore_tags(data: dict) -> PreparedTags:
         normalized=original,
         positive_tags=tuple(data["prepared"]["positive_tags"]),
         category_tags={
-            key: tuple(value)
-            for key, value in data["prepared"]["category_tags"].items()
+            key: tuple(value) for key, value in data["prepared"]["category_tags"].items()
         },
     )
 
@@ -126,9 +125,10 @@ def _restore_caption(data: dict) -> SceneDescription:
 
 # {
 #   責務: [preprocess_dataset: 全画像を3つの独立したパスで処理する]
-#   処理: [①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存]
+#   処理: [外部のモデルを拒否→①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存]
 #   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 粒度選択]
 #   戻り値: [DatasetPreprocessingReport: 正常件数と失敗分母]
+#   エラー: [ValueError: 外部ホスト、またはdata_egress=externalを宣言したモデルがある]
 # }
 def preprocess_dataset(
     dataset_dir: Path,
@@ -137,16 +137,14 @@ def preprocess_dataset(
     seed: int = 0,
 ) -> DatasetPreprocessingReport:
     # Datasetからの無断外部送信を防ぐため、この専用入口はローカル接続のみを認める。
-    providers = (
+    # この入口には三重の許可と送信台帳がないので、画像を受け取る全モデル(検証モデルを含む)を調べる。
+    receivers = (
         *pipeline.caption_pipeline.providers,
         *pipeline.tag_pipeline.providers,
+        pipeline.caption_pipeline.verifier,
     )
-    for provider in providers:
-        backend = getattr(provider, "backend", provider)
-        endpoint = getattr(backend, "endpoint", None)
-        if endpoint is None:
-            continue
-        if urlsplit(endpoint).hostname not in {"localhost", "127.0.0.1", "::1"}:
+    for provider in receivers:
+        if is_external_provider(getattr(provider, "backend", provider)):
             raise ValueError("Dataset3パスの抽出はローカルAPIのみ対応です")
     manifest = DatasetManifest.load(dataset_dir)
     # 結果が異なるモデル列や整形設定で混ざらないよう、キャッシュ空間を分ける。
@@ -167,9 +165,7 @@ def preprocess_dataset(
         "tag_formatter": pipeline.tag_pipeline.formatter.config_fingerprint,
         "composer": COMPOSER_VERSION,
         "seed": seed,
-        "custom_prompt_formatter": getattr(
-            pipeline.prompt_formatter, "__qualname__", None
-        ),
+        "custom_prompt_formatter": getattr(pipeline.prompt_formatter, "__qualname__", None),
     }
     profile_hash = hashlib.sha256(
         json.dumps(profile, ensure_ascii=False, sort_keys=True).encode("utf-8")

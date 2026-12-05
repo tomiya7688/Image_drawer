@@ -159,8 +159,9 @@ class TextConditionEncoder:
         if not providers:
             raise ValueError("テキストエンコーダーが未登録")
         first = providers[0]
-        identities = {(p.model_id, p.model_revision, p.dimension, p.feature_space_id)
-                      for p in providers}
+        identities = {
+            (p.model_id, p.model_revision, p.dimension, p.feature_space_id) for p in providers
+        }
         if len(identities) != 1:
             raise ValueError("互換性のないエンコーダーをフォールバックに混在できない")
         if len({p.encoder_id for p in providers}) != len(providers):
@@ -204,7 +205,11 @@ class TextConditionEncoder:
                     kind = exc.kind
                 else:
                     msg = str(exc).casefold()
-                    kind = "oom" if isinstance(exc, MemoryError) or "out of memory" in msg else "unavailable"
+                    kind = (
+                        "oom"
+                        if isinstance(exc, MemoryError) or "out of memory" in msg
+                        else "unavailable"
+                    )
                 attempts.append(EncoderAttempt(provider.encoder_id, kind))
             finally:
                 # GPUメモリを保持したまま次のモデルへ移らない。
