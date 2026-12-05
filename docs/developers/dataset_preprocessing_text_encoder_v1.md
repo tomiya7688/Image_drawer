@@ -39,14 +39,14 @@ Evaluatorのみがtarget画像と比較 → Reward → TrainerがPolicy更新
 
 **①→②→③は登録済みDataset全体について独立したパスとして行う。**
 以前の画像ごとにCaption→Tagへ実行する前処理とは異なる。`image-drawer-dataset register`で
-元画像登録を行った後、次の新しいCLIから実行する。
+元画像を登録した後、次の新しいCLIから実行する。
 
 ```powershell
 image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json --dataset E:\datasets\my-drawings --seed 11
 ```
 
-`image_drawer/prompting/dataset_pipeline.py`が3パスを実行し、各画像で
-`cache/preprocessing-v2/<profile_hash>/{tags,captions,prompts}/`へ原子的にJSONを保存する。
+`image_drawer/prompting/dataset_pipeline.py`が3パスを実行する。
+各画像の結果は`cache/preprocessing-v2/<profile_hash>/{tags,captions,prompts}/`へ原子的にJSONで保存する。
 一時的な失敗は次回再試行し、**成功した段階だけを再利用**する。
 ③まで成功した画像だけが`training_prompt`を持つ。失敗時に旧ラベルを残さず、
 `DatasetManifest`のハッシュ、抽出器バージョン、splitは保全する。
@@ -80,14 +80,14 @@ TextEncoderは自然文をベクトルへ変換するだけで、画像を解説
 `TextEncoderRegistry`で独自Adapterを登録でき、設定JSONから`text_encoder.providers`を
 自由に並べ替えられる。ただし、**異なるモデルやrevision、次元を同一checkpointの
 フォールバックに混ぜることは不合格**。見かけ上どちらも384次元でも意味空間が
-別なら学習結果が壊れる。別のEncoderを使う場合は新しいcheckpointとして学習し直すか、
+別なら学習結果は壊れる。別のEncoderを使う場合は新しいcheckpointとして学習し直すか、
 あらかじめ学習した投影Adapterを使い互換性を検証する。
 
 モデルrevisionは実際のcommit SHAへ固定して実験を再現すること。
 接続する場合は学習と生成で同一のEncoderと正規化ルールを使い、
 checkpointの`feature_space_id`と次元が一致しなければ停止する（未実装）。
 
-動作確認のCLI：
+動作確認は次のCLIで行う。
 
 ```powershell
 python -m pip install -e ".[sentence-encoder]"
@@ -106,7 +106,7 @@ Caption/Tag用画像モデルを1つずつオンデマンドでロード/アン�
 **「モデル解放」と「GPU→CPUへ一部層を配置」は別々の操作**として両方設定する。
 
 VRAMが不足しても`llama.cpp`の自動fitで常に回復できる保証はない。
-画像用mmprojの推定が不足する場合があり、実機でピークVRAMを確認する。
+画像用mmprojは推定の不足する場合があるため、実機でピークVRAMを確認する。
 TextEncoderは画像前処理3パスの後、GPUで動かなければモデルを解放して
 **同じモデルのCPU実行**へ切り替える。CPU fallbackは32GB RAMの範囲で
 遅くなる可能性があるが、意味空間を変更しない。

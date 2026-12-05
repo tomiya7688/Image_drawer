@@ -83,7 +83,7 @@ PNG/JPEG/WebPを自動判定します。JSONに短文・標準文・詳細文、
   **Qwen固定でも3段固定でもありません**。失敗したときは次に進みます。
 - `adapter`：構造化Captionの`openai_compatible`、自然文の
   `joycaption`/`prose_caption`、タグ専用の`vision_tagger`、
-  別サービスの`tagger_http`を使用できます。
+  別サービスの`tagger_http`、ローカルONNXの`local_onnx_tagger`を使用できます。
 - `tag_normalizer`：confidence閾値、カテゴリの上書き、独自カテゴリ。
 - `tag_formatter`：重複排除とタグの出力設定。既定では
   rating/copyright/style/metaを学習用の肯定タグへ暗黙に連結しません。
@@ -92,13 +92,17 @@ ComfyUI Support Tools互換のTagger HTTPも引き続き登録できます。
 タグの元スコアと分類元を保存し、モデルが間違える可能性も考慮します。
 学習に使う文章とTaggerの結果が矛盾しても無条件で連結しません。
 
-Pythonからは`PreprocessorRegistry`の`register_caption()`、
-`register_tagger()`、`register_verifier()`、`register_normalizer()`、
-`register_tag_formatter()`、`register_prompt_formatter()`、
-`register_adapter()`で独自処理を登録できます。
+開発者は[レジストリ](../../image_drawer/prompting/registry.py)へ独自処理を登録できます。
+
+- モデル：`register_caption()`、`register_tagger()`、`register_verifier()`
+- 整形：`register_normalizer()`、`register_tag_formatter()`
+- 接続方式：`register_adapter()`
+
 JSONから任意のPythonコードをimport・実行しません。
 
-開発者向けの`register_prompt_formatter()`は廃止予定です。診断用の`training_prompt`と`--dataset`の処理だけで使われ、`register`の経路では使われません。
+`register_prompt_formatter()`は廃止予定です。
+使うのは診断用の`training_prompt`と`--dataset`だけです。
+`register`の経路では使いません。
 
 ## 限界
 
