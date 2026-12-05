@@ -11,7 +11,6 @@ import pytest
 from PIL import Image
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, TrainingImage, iter_samples
-from image_drawer.dataset.manifest import choose_variant
 from image_drawer.prompting import ImagePromptPipeline, ImageTrainingPreprocessor, VisionResponse
 from image_drawer.prompting.dataset_pipeline import preprocess_dataset
 from image_drawer.prompting.openai_compatible import OpenAICompatibleVisionProvider
@@ -217,8 +216,8 @@ def test_reprocessing_replaces_stale_variants_and_keeps_author_prompt(tmp_path):
         assert policy.prompt.startswith("作者の文。" + fragment) and "旧文" not in policy.prompt
     for item in DatasetManifest.load(tmp_path).images:
         assert sorted(item.caption_variants) == ["detailed", "short", "standard"]
-        # 学習用promptの長さは、registerと同じく画像ごとに選ぶ。
-        assert item.training_prompt == item.caption_variants[choose_variant(5, item.image_id)]
+        # 学習用promptは、register(build_prompt_v2)と同じく標準文。長さの混合はiter_samplesで指定する。
+        assert item.training_prompt == item.caption_variants["standard"]
         assert item.extraction_trace == {}
 
 

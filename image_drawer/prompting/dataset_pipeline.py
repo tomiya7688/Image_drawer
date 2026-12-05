@@ -11,7 +11,7 @@ from pathlib import Path
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, QualityIssue
 from image_drawer.dataset.egress import is_external_provider
-from image_drawer.dataset.manifest import VARIANT_NAMES, choose_variant
+from image_drawer.dataset.manifest import VARIANT_NAMES
 
 from .core import PromptExtractionError, SceneDescription, Subject, _detect_mime
 from .prompt_composer import COMPOSER_VERSION, PromptComposer
@@ -128,11 +128,11 @@ def _restore_caption(data: dict) -> SceneDescription:
 #   責務: [preprocess_dataset: 全画像を3つの独立したパスで処理する]
 #   処理: [
 #     外部のモデルを拒否→①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存。
-#     以前の抽出器の変種文と抽出記録は消し、長さ別の変種を新しい結果から作り直して画像ごとに40:40:20で選ぶ
+#     以前の抽出器の変種文と抽出記録は消し、長さ別の変種を新しい結果から作り直して学習用promptは標準文にする
 #     (独自のPromptFormatterでは変種を作らない)。作者の文(source_prompt)があれば先頭に置く。
 #     読めない画像はunreadableとして記録し、他の画像を続ける
 #   ]
-#   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 画像ごとの長さ選択の種]
+#   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 独自のPromptFormatterへ渡す種]
 #   戻り値: [DatasetPreprocessingReport: 正常件数と失敗分母]
 #   エラー: [ValueError: 外部ホスト、またはdata_egress=externalを宣言したモデルがある]
 # }
@@ -270,12 +270,12 @@ def preprocess_dataset(
                 included: tuple[str, ...] = ()
                 withheld: tuple[tuple[str, str], ...] = ()
             else:
-                # 長さ別の文を全て作り、学習用はregisterと同じく画像ごとに決定的に選ぶ。
+                # 長さ別の文を全て作り、学習用はregister(build_prompt_v2)と同じく標準文にする。
                 composed_by_name = {
                     name: PromptComposer().compose(scene, prepared, seed, variant=name)
                     for name in VARIANT_NAMES
                 }
-                composed = composed_by_name[choose_variant(seed, item.image_id)]
+                composed = composed_by_name["standard"]
                 variants = {name: value.text for name, value in composed_by_name.items()}
                 prompt, included, withheld = (
                     composed.text,

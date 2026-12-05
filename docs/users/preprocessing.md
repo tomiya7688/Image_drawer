@@ -45,7 +45,8 @@ image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json
 `--dataset`は登録済みDatasetの`caption`・`tags`・学習プロンプトを**上書き**します。分割(train/test)と目標画像は変えません。
 
 短文・標準文・詳細文は新しいCaptionから作り直し、抽出記録は消します。
-学習プロンプトの長さは、画像ごとに短文40%・標準文40%・詳細文20%で選びます。
+学習プロンプトは、登録(`register`)と同じく標準文です。長さを混ぜる指定は学習側で行います。
+`--seed`は独自の整形器へ渡します。
 独自の整形器を指定した場合は、長さ別の文を作りません。
 元画像に付いていた作者の文があれば、学習プロンプトの先頭に残します。
 読めない画像は失敗(`unreadable`)として報告し、他の画像の処理を続けます。

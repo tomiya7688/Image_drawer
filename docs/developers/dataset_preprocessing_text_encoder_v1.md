@@ -52,7 +52,8 @@ image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json
 `DatasetManifest`のハッシュ、抽出器バージョン、splitは保全する。
 失敗件数は分母込みで報告し、画像ごとに手作業のTXTを要求しない。
 再処理した画像の`caption_variants`は新しい結果から3種を作り直し、`extraction_trace`は消す。
-学習用promptは`choose_variant(seed, image_id)`で選び、`source_prompt`があれば各文の先頭に置く。
+学習用promptは`register`と同じく標準文にし、`source_prompt`があれば各文の先頭に置く。
+長さの混合は`iter_samples(variant_seed=...)`で指定する。
 独自の`PromptFormatter`では変種を作らない。
 読めない画像は`unreadable`として記録し、他の画像を続ける。
 
