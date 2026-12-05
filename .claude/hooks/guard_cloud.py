@@ -6,6 +6,8 @@
    ローカル絶対パス（Cドライブのユーザーフォルダ、E:のprojects・program_files）や
    秘密らしい文字列（ghp_・sk-・AKIA で始まる長い文字列）が含まれる場合に拒否する。
    git add・ls・テスト実行などの通常コマンドは対象外（誤検知を避ける）。
+   ローカル絶対パスの検査はクラウド（CLAUDE_CODE_REMOTE=true）だけで行う。手元では
+   ローカルのMCPツールの引数や --body-file の指定まで拒否するため。秘密らしい文字列の検査は両方で行う。
 
 違反は終了コード2とstderrで拒否する。解析できない入力は許可し、理由をstderrへ出す。
 """
@@ -63,8 +65,16 @@ def is_external(tool, cmd):
     return tool in ("Bash", "PowerShell") and bool(NET_RE.search(cmd))
 
 
+# {"責務":{"is_cloud":"クラウド環境のセッションかを判定する"},
+#  "処理":["環境変数 CLAUDE_CODE_REMOTE が true かを調べる(session-start.sh と同じ条件)"],
+#  "引数":[],
+#  "戻り値":{"cloud":"クラウドならTrue"}}
+def is_cloud():
+    return os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+
+
 # {"責務":{"leak_kind":"コミット・送信しようとする入力に漏えいしやすい内容があるかを判定する"},
-#  "処理":["コミット・push・外部送信コマンドまたはWeb/MCP系ツールか確認する","ローカル絶対パスを探す","秘密らしい文字列を探す"],
+#  "処理":["コミット・push・外部送信コマンドまたはWeb/MCP系ツールか確認する","クラウドではローカル絶対パスを探す(手元のMCPツールやファイル引数は外へ出ないため、手元では調べない)","秘密らしい文字列は環境によらず探す"],
 #  "引数":{"tool":"ツール名","cmd":"シェルコマンド文字列","inp":"ツール入力"},
 #  "戻り値":{"kind":"検出した種別の説明。無ければNone"}}
 def leak_kind(tool, cmd, inp):
@@ -77,7 +87,7 @@ def leak_kind(tool, cmd, inp):
         text = json.dumps(inp, ensure_ascii=False)
     else:
         return None
-    if LOCAL_PATH_RE.search(text):
+    if is_cloud() and LOCAL_PATH_RE.search(text):
         return "ローカル絶対パス"
     if SECRET_RE.search(text):
         return "秘密らしい文字列"

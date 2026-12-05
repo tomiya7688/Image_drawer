@@ -1,6 +1,10 @@
-"""クラウド用UserPromptSubmitフック: 単独の「次」を共通の読み替え指示に展開する（個人情報・E:依存なし）。"""
+"""クラウド用UserPromptSubmitフック: 単独の「次」を共通の読み替え指示に展開する（個人情報・E:依存なし）。
+
+クラウド（CLAUDE_CODE_REMOTE=true）だけで働く。手元には別の読み替えがあり、内容が食い違うため。
+"""
 
 import json
+import os
 import sys
 
 NEXT_WORDS = {"次", "つぎ", "次へ", "next", "n"}
@@ -13,9 +17,11 @@ NEXT_TEXT = (
 
 
 # {"責務":{"main":"「次」だけの入力に読み替え指示を添える"},
-#  "処理":["入力JSONを読む","promptが「次」類なら追加文脈を出力する"],
+#  "処理":["クラウドでなければ何もしない","入力JSONを読む","promptが「次」類なら追加文脈を出力する"],
 #  "引数":[],"戻り値":[],"副作用":{"stdout":"追加文脈のJSON"}}
 def main():
+    if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
+        return
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except ValueError:
