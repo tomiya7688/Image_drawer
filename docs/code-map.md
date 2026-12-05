@@ -17,6 +17,7 @@
 | --- | --- | --- | --- | --- |
 | `scripts/validate_rewards.py` | 文章と絵の一致の採点器を実画像で検定する | [報酬の設計](developers/design_reward.md) | [採点器の検定](verification/2026-12-04-reward-validation.md) | `tests/test_validate_rewards.py` |
 | `scripts/measure_iteration.py` | 学習1反復の時間と内訳、まとめ描きの比較を測る | [規模の引き上げ](developers/design_scale_up.md) | [S-1の基準](verification/2026-12-05-s1-baseline.md) | `tests/test_measure_iteration.py` |
+| `image_drawer/training/integrity.py` | 試行を基準エンジンで再生して検査する | [規模の引き上げ](developers/design_scale_up.md) | [内訳](verification/2026-12-06-s1-replay-breakdown.md)、[複数プロセス化](verification/2026-12-06-s1-replay-parallel.md) | `tests/test_measure_iteration.py` |
 | `scripts/measure_resolution.py` | 同じActionを大きいキャンバスで再生して差を測る | [規模の引き上げ](developers/design_scale_up.md) | [S-0](verification/2026-12-04-s0-resolution.md) | `tests/test_measure_resolution.py` |
 | `image_drawer/evaluation/openclip_quality.py` | OpenCLIPで画像の品質を相対評価する | [得点集合](developers/score_sets.md) | [GPU実行](verification/2026-12-05-openclip-gpu.md) | `tests/test_openclip_device.py` |
 | `image_drawer/prompting/dataset_pipeline.py`、`prompt_composer.py` | 登録済みDatasetをタグ→Caption→プロンプトの3パスで作り直す | [3パス前処理](developers/dataset_preprocessing_text_encoder_v1.md) | 未実施（実モデル） | `tests/test_three_pass_preprocessing.py`、`tests/test_prompt_composer.py` |
