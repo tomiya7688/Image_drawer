@@ -143,6 +143,8 @@ class DrawingPolicy(Protocol):
 
 ### 3.2 TextEncoder
 
+`image_drawer/prompting/text_condition.py`の`TextConditionEncoder`（多言語SentenceTransformer、384次元）は、単体の特徴抽出とCPUフォールバックまでの実装で、描画Policyの学習には接続していません。Policyが使う文章の特徴は`image_drawer/training/text_encoder*.py`です。両者は**別の意味空間**です。接続する場合は、選んだEncoderの次元と識別子をcheckpointへ伝え、学習時と推論時で混ぜません。詳しくは[Datasetの3段前処理とTextEncoder](dataset_preprocessing_text_encoder_v1.md)を参照してください。
+
 ```python
 class TextEncoder(Protocol):
     encoder_version: str             # 例: "hashed-ngram-v1"
@@ -321,7 +323,7 @@ Actor-critic、PPO、画像encoderを使うPolicyは、v0で比較する価値�
 
 `ParametricPolicy`は、観測を固定長の特徴ベクトル`x`に変換し、複数のheadで次のActionを選びます。
 
-- 特徴ベクトル`x`（次元`D`）: `text_condition`（64）、`stage_id`のone-hot（7）、`canvas_summary`の平坦化（8×8×3=192）、`tool_state`（5）、`budget`（2）、直近`action_tail`（直近1件の種別のone-hot 8と、直近8件のacceptedの比率1で計9）、バイアス（1）。合計はおよそ280です。
+- 特徴ベクトル`x`（次元`D`）: `text_condition`（選択したTextEncoderの次元。v0 hashedのみ64）、`stage_id`のone-hot（7）、`canvas_summary`の平坦化（8×8×3=192）、`tool_state`（5）、`budget`（2）、直近`action_tail`（直近1件の種別のone-hot 8と、直近8件のacceptedの比率1で計9）、バイアス（1）。合計はおよそ280です。
 - `kind` head: Action種別（`select_layer`、`select_color`、`select_brush`、`set_brush_params`、`stroke_v2`、`advance_stage`）のsoftmax。工程別の候補（`action_codec.legal_kinds(stage_id)`）にマスクをかけます。マスクは固定工程表だけで決まり、目標画像に依存しません。
 - `color` head: 固定256色の`color_id`へのsoftmax。
 - `brush` head: 12プリセットのsoftmax。色とは別のheadです（色×ブラシの直積分類をしません）。

@@ -57,3 +57,12 @@ image-drawer-evaluate report --compare reports/eval/compare.json --run reports/e
 - 同じ評価集合に別の凍結宣言で`test`を再実行すると`retest`になり、その結果は公表条件を満たしません。新しい評価集合を作ってください。
 - `report`コマンドは、学習したPolicyであることの確認・再現の確認・対照指標・独立指標の一部を未確認として扱い、`claim_level`を`none`にします。確認した事実は`GateInputs`で与えます（今後の拡張）。
 - 報告書の数値を、記載したデータ・解像度・seed数の範囲を超えて一般化しないでください。
+
+## OpenCLIPで画像の品質を比べる
+
+ワークフローの`EVALUATE`でbackendに`openclip_quality`を指定すると、画像の品質を相対的に比べられます。
+
+- 準備は`python -m pip install -e ".[openclip]"`です。GTX 1080などでGPUを使う場合は、CUDA版の`torch`と`torchvision`を同じ配布元（`--extra-index-url https://download.pytorch.org/whl/cu126`）から入れてください。指定しないと、CPU版へ置き換わることがあります。
+- パラメータは`weights_path`（必須）、`device`（`auto`・`cuda`・`cpu`、既定`auto`）、`batch_size`（1以上、既定16）です。
+- 実際に使われた装置と精度は、結果の`metadata.execution`で確認できます。
+- 詳しい仕様と制限は[得点集合の設計](../developers/score_sets.md)にあります。

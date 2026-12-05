@@ -21,6 +21,7 @@ class ParameterSpec:
     required: bool = False
     default: Any = _MISSING
     choices: tuple[Any, ...] | None = None
+    minimum: int | float | None = None
 
     @property
     def has_default(self) -> bool:
