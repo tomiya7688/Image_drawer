@@ -15,7 +15,7 @@
 
 | 実施日 | 検証名 | 対象の設計書 | 結論 | 記録 |
 | --- | --- | --- | --- | --- |
-| 2026-12-06 | 再生の検査の内訳 | [規模の引き上げ](../developers/design_scale_up.md) | 約83%はストロークの描き直し。描画器を変えずに削れる分は小さい | [記録](2026-12-06-s1-replay-breakdown.md) |
+| 2026-12-06 | 再生の検査の内訳 | [規模の引き上げ](../developers/design_scale_up.md) | プロファイル1回では約83%がストロークの描き直し | [記録](2026-12-06-s1-replay-breakdown.md) |
 | 2026-12-05 | S-1の基準時間と内訳 | [規模の引き上げ](../developers/design_scale_up.md) | 描画器だけでは最大1.73倍。試行のまとめ処理が必要 | [記録](2026-12-05-s1-baseline.md) |
 | 2026-12-05 | OpenCLIP評価のGPU実行 | [得点集合](../developers/score_sets.md) | fp32を既定にする。CPUと一致し、fp16は利点が無い | [記録](2026-12-05-openclip-gpu.md) |
 | 2026-12-04 | 報酬の採点器の検定 | [報酬の設計](../developers/design_reward.md) | P4はWD taggerを64pxで採用。SigLIP2は評価の審査員 | [記録](2026-12-04-reward-validation.md) |
