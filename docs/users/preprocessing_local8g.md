@@ -58,7 +58,7 @@ python scripts/setup_local_8g_models.py --check
 
 ## 3. VRAMに1モデルしか載せないルーターを起動
 
-手順2の最後に表示された `llama-server` コマンドを実行します。既定の例：
+手順2の最後に表示された `llama-server` コマンドを実行します。次は既定の例です。
 
 ```powershell
 llama-server --models-dir "$HOME/.cache/image-drawer/local8g" --models-max 1 --models-memory-margin 2048 --fit on --fit-target 2048 --gpu-layers auto --no-mmproj-offload -c 4096 -np 1 --host 127.0.0.1 --port 8080
