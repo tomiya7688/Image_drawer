@@ -18,3 +18,5 @@
 | `scripts/validate_rewards.py` | 文章と絵の一致の採点器を実画像で検定する | [報酬の設計](developers/design_reward.md) | [採点器の検定](verification/2026-12-04-reward-validation.md) | `tests/test_validate_rewards.py` |
 | `scripts/measure_resolution.py` | 同じActionを大きいキャンバスで再生して差を測る | [規模の引き上げ](developers/design_scale_up.md) | [S-0](verification/2026-12-04-s0-resolution.md) | `tests/test_measure_resolution.py` |
 | `image_drawer/evaluation/openclip_quality.py` | OpenCLIPで画像の品質を相対評価する | [得点集合](developers/score_sets.md) | [GPU実行](verification/2026-12-05-openclip-gpu.md) | `tests/test_openclip_device.py` |
+| `image_drawer/prompting/dataset_pipeline.py`、`prompt_composer.py` | 登録済みDatasetをタグ→Caption→プロンプトの3パスで作り直す | [3パス前処理](developers/dataset_preprocessing_text_encoder_v1.md) | 未実施（実モデル） | `tests/test_three_pass_preprocessing.py`、`tests/test_prompt_composer.py` |
+| `image_drawer/prompting/text_condition.py`、`text_encoder_registry.py` | SentenceTransformer系の文章特徴とCPUフォールバック（Policyには未接続） | [3パス前処理](developers/dataset_preprocessing_text_encoder_v1.md) | 未実施（実モデル） | `tests/test_text_condition_fallback.py` |

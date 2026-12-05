@@ -18,6 +18,8 @@ train-gpu = ["numpy>=1.26,<3", "torch>=2.4", "Pillow>=12.3.0,<13"]  # 方策勾�
 tagger = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "Pillow>=12.3.0,<13"]
 tagger-gpu = ["numpy>=1.26,<3", "onnxruntime-directml>=1.18,<2", "Pillow>=12.3.0,<13"]
 text-encoder = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "tokenizers>=0.19,<1"]
+# prompting/text_condition.py のSentenceTransformer系(mainのtext-encoderはONNXのe5で別物)
+sentence-encoder = ["sentence-transformers>=3,<7"]
 openclip = ["open-clip-torch>=3.3,<4", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
 perceptual = ["numpy>=1.26,<3", "torch>=2.4", "transformers>=4.50", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
 judges = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "torch>=2.4", "transformers>=4.50", "safetensors>=0.4", "Pillow>=12.3.0,<13"]
@@ -36,6 +38,7 @@ image-drawer = "image_drawer.cli:main"
 image-drawer-gui = "image_drawer.gui:main"
 image-drawer-part-bank = "image_drawer.part_bank.cli:main"
 image-drawer-preprocess = "image_drawer.prompting.cli:main"
+image-drawer-text-encode = "image_drawer.prompting.text_condition_cli:main"
 image-drawer-dataset = "image_drawer.dataset.cli:main"
 image-drawer-evaluate = "image_drawer.generalization.cli:main"
 image-drawer-draw = "image_drawer.inference.cli:main"
