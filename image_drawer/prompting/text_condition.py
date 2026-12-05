@@ -75,7 +75,7 @@ class SentenceTransformerEncoder:
         dimension: int = 384,
         model_revision: str = "main",
     ) -> None:
-        if device not in {"cpu", "cuda"} or dimension <= 0:
+        if device not in {"cpu", "cuda"} or type(dimension) is not int or dimension <= 0:
             raise ValueError("text encoderのdeviceまたはdimensionが不正")
         if not encoder_id or not model_id or not model_revision:
             raise ValueError("text encoder ID/モデル/改訂を指定してください")
@@ -89,12 +89,21 @@ class SentenceTransformerEncoder:
 
     # {
     #   責務: [encode: ローカル埋め込みモデルでテキストを数値へ変換する]
-    #   処理: [モデルを遅延ロードし、推論のみ実行して数値ベクトルを返す]
+    #   処理: [CUDA指定で使えなければ読込前に利用不可とする。モデルを遅延ロードし、推論して数値ベクトルを返す]
     #   引数: [text: 正規化済み非空文字列]
     #   戻り値: [object: ベクトル配列]
+    #   エラー: [TextEncodingError: CUDAが使えない、またはsentence-transformersが未導入]
     # }
     def encode(self, text: str) -> object:
         if self._model is None:
+            if self.device == "cuda":
+                # CUDA非対応のtorchはAssertionErrorを出すため、読込の前に調べて次の実行先へ進ませる。
+                try:
+                    import torch
+                except ImportError as exc:
+                    raise TextEncodingError("unavailable", "torchが未導入でCUDAを使えない") from exc
+                if not torch.cuda.is_available():
+                    raise TextEncodingError("unavailable", "CUDAを利用できない")
             try:
                 from sentence_transformers import SentenceTransformer
             except ImportError as exc:
@@ -127,8 +136,8 @@ class SentenceTransformerEncoder:
 # }
 class HashedNgramTextEncoder:
     def __init__(self, encoder_id: str = "hashed-v1", dimension: int = 64) -> None:
-        if dimension <= 0:
-            raise ValueError("dimensionは正の整数")
+        if type(dimension) is not int or dimension <= 0:
+            raise ValueError("text encoderのdimensionは正の整数")
         self.encoder_id = encoder_id
         self.model_id = "hashed-ngram-v1"
         self.model_revision = "v1"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scripts import setup_local_8g_models as setup
 
 
@@ -55,6 +57,7 @@ def test_check_succeeds_with_projector_for_all_three_models(tmp_path, capsys):
         folder.mkdir()
         for part in model.files:
             (folder / part.dest_name).write_bytes(b"mock gguf")
+            setup.write_completion_record(folder / part.dest_name)
     assert setup.main(["--models-dir", str(tmp_path), "--check"]) == 0
     output = capsys.readouterr().out
     assert "--models-max 1" in output
@@ -63,3 +66,24 @@ def test_check_succeeds_with_projector_for_all_three_models(tmp_path, capsys):
     assert "--gpu-layers auto" in output
     assert "--no-mmproj-offload" in output
     assert "--port 8080" in output
+
+
+# 容量不足などで残った非空の断片は取得済みとみなさず、再取得する。
+def test_partial_copy_is_reported_and_fetched_again(tmp_path):
+    def failing_fetch(*, repo_id: str, filename: str, local_dir: Path) -> str:
+        (local_dir / filename).write_bytes(b"part")
+        raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        setup.download_model_files(tmp_path, failing_fetch)
+    assert len(setup.missing_model_files(tmp_path)) == 6
+
+    def fetch(*, repo_id: str, filename: str, local_dir: Path) -> str:
+        (local_dir / filename).write_bytes(b"complete-gguf")
+        return str(local_dir / filename)
+
+    assert len(setup.download_model_files(tmp_path, fetch)) == 6
+    assert setup.missing_model_files(tmp_path) == []
+    first = setup.MODEL_FILES[0]
+    (tmp_path / first.model_id / first.files[0].dest_name).write_bytes(b"cut")
+    assert len(setup.missing_model_files(tmp_path)) == 1

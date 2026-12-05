@@ -67,3 +67,22 @@ def test_low_confidence_and_excluded_categories_do_not_enter_prose():
     assert result.text == "An apple; sky"
     assert ("blue_dress", "low_confidence") in result.withheld
     assert ("fictional_series", "excluded_category") in result.withheld
+
+
+# 英単語の一部(whisky内のsky、flying内のlying)は一致とみなさない。複数形は一致とする。
+def test_english_tags_match_whole_words_only():
+    scene = parse_scene(
+        VisionResponse(
+            json.dumps(
+                {
+                    "summary": "whisky bottle, apples and a flying bird",
+                    "short_prompt": "whisky bottle, apples and a flying bird",
+                    "standard_prompt": "whisky bottle, apples and a flying bird",
+                    "detailed_prompt": "whisky bottle, apples and a flying bird",
+                }
+            )
+        )
+    )
+    raw = TagNormalizer().normalize({"general": {"sky": 0.97, "apple": 0.96, "standing": 0.95}})
+    result = PromptComposer().compose(scene, TagFormatter().format(raw), 0)
+    assert result.text == "whisky bottle, apples and a flying bird; sky; standing"

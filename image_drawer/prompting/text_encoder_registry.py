@@ -55,6 +55,7 @@ class TextEncoderRegistry:
     #   責務: [build: エンコーダーを指定順に構成し、意味空間の互換性を検証する]
     #   引数: [settings: アプリ全体のJSON設定object]
     #   戻り値: [TextConditionEncoder: モデル別のGPU/CPUフォールバック列]
+    #   エラー: [ValueError: 構成・Adapter名・必須キー・値の型が不正]
     # }
     def build(self, settings: Mapping) -> TextConditionEncoder:
         config = settings.get("text_encoder")
@@ -70,5 +71,9 @@ class TextEncoderRegistry:
             name = entry.get("adapter")
             if name not in self._adapters:
                 raise ValueError("未登録のtext encoder adapter: " + str(name))
-            providers.append(self._adapters[name](entry))
+            # 設定の不足や型違いは、利用者に理由を返せるValueErrorへそろえる。
+            try:
+                providers.append(self._adapters[name](entry))
+            except (KeyError, TypeError) as exc:
+                raise ValueError(f"text encoder providerの設定が不正: {name}: {exc!r}") from exc
         return TextConditionEncoder(providers)

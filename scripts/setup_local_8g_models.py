@@ -82,27 +82,56 @@ MODEL_FILES = (
 )
 
 FetchModel = Callable[..., str]
+_COMPLETE_SUFFIX = ".complete"
+
+
+# {
+#   責務: [write_completion_record: 取得に成功したファイルの大きさを横に記録する]
+#   処理: [<ファイル名>.completeへバイト数を書く。取得が失敗した断片には作られない]
+#   引数: [target: 取得を終えたファイル]
+#   戻り値: []
+# }
+def write_completion_record(target: Path) -> None:
+    record = target.with_name(target.name + _COMPLETE_SUFFIX)
+    record.write_text(str(target.stat().st_size), encoding="ascii")
+
+
+# {
+#   責務: [_is_complete: ファイルが取得完了の記録どおりの大きさで残っているか調べる]
+#   引数: [target: 配置先のファイル]
+#   戻り値: [bool: 非空で記録の大きさと一致すればTrue]
+# }
+def _is_complete(target: Path) -> bool:
+    record = target.with_name(target.name + _COMPLETE_SUFFIX)
+    try:
+        size = target.stat().st_size
+        return size > 0 and int(record.read_text(encoding="ascii")) == size
+    except (OSError, ValueError):
+        return False
 
 
 # {
 #   責務: [missing_model_files: 画像用の重み・投影器が揃っているかを調べる]
-#   処理: [サイズ0も未取得扱いとして、空のモデル配置を成功とみなさない]
+#   処理: [空のファイルや、取得完了の記録と大きさが合わない断片を未取得とする]
 #   引数: [models_dir: ローカルのモデルルート]
-#   戻り値: [list[Path]: 存在しないか空の必須ファイル]
+#   戻り値: [list[Path]: 取得完了を確認できない必須ファイル]
 # }
 def missing_model_files(models_dir: Path) -> list[Path]:
     missing: list[Path] = []
     for model in MODEL_FILES:
         for component in model.files:
             dest = models_dir / model.model_id / component.dest_name
-            if not dest.is_file() or dest.stat().st_size == 0:
+            if not _is_complete(dest):
                 missing.append(dest)
     return missing
 
 
 # {
 #   責務: [download_model_files: 1台に必要な3モデルのみを取得する]
-#   処理: [保存済みのモデルは上書きせず、mmprojをllama.cppが認識する名前にする]
+#   処理: [
+#     取得完了を確認できたファイルは取り直さない。確認できなければfetch(取得元の照合を行う)へ渡し直し、
+#     成功後に記録を作る。mmprojはllama.cppが認識する名前にする
+#   ]
 #   引数: [models_dir: 出力先, fetch: huggingface_hub.hf_hub_download互換関数]
 #   戻り値: [list[Path]: 取得したファイル]
 # }
@@ -113,7 +142,7 @@ def download_model_files(models_dir: Path, fetch: FetchModel) -> list[Path]:
         folder.mkdir(parents=True, exist_ok=True)
         for component in model.files:
             target = folder / component.dest_name
-            if target.is_file() and target.stat().st_size > 0:
+            if _is_complete(target):
                 continue
             source = Path(
                 fetch(
@@ -126,6 +155,7 @@ def download_model_files(models_dir: Path, fetch: FetchModel) -> list[Path]:
                 raise RuntimeError("ダウンロードが空です: " + component.filename)
             if source != target:
                 source.replace(target)
+            write_completion_record(target)
             downloaded.append(target)
     return downloaded
 

@@ -14,6 +14,7 @@ from image_drawer.dataset import DatasetManifest, ExtractorInfo, TrainingImage, 
 from image_drawer.prompting import ImagePromptPipeline, ImageTrainingPreprocessor, VisionResponse
 from image_drawer.prompting.dataset_pipeline import preprocess_dataset
 from image_drawer.prompting.openai_compatible import OpenAICompatibleVisionProvider
+from image_drawer.prompting.tagger_http import HTTPTagProvider
 from image_drawer.prompting.tagging import TaggingPipeline
 from image_drawer.prompting.vision_tagger import VisionTaggerProvider
 
@@ -108,7 +109,7 @@ def test_dataset_runs_whole_tag_pass_before_caption_and_composes(tmp_path):
     manifest = DatasetManifest.load(tmp_path)
     assert all(img.training_prompt for img in manifest.images)
     assert all(img.tags for img in manifest.images)
-    assert manifest.prompt_builder_version == "prompt-composer-v2"
+    assert manifest.prompt_builder_version == "prompt-composer-v3"
     samples = list(iter_samples(tmp_path, "train"))
     assert len(samples) == 1
     policy, target = samples[0]
@@ -173,3 +174,59 @@ def test_dataset_rejects_declared_external_provider_on_localhost(tmp_path, role)
     with pytest.raises(ValueError, match="ローカル"):
         preprocess_dataset(tmp_path, pipeline)
     assert events == []
+
+
+# backendが文字列のHTTPTagProviderも、外部への転送を宣言していれば拒否する。
+def test_dataset_rejects_declared_external_http_tagger(tmp_path):
+    make_dataset(tmp_path)
+    events: list[str] = []
+    forwarding = HTTPTagProvider(
+        provider_id="forwarding-tagger",
+        model_id="remote-v1",
+        endpoint="http://127.0.0.1:9/tag",
+        data_egress="external",
+    )
+    pipeline = ImageTrainingPreprocessor(
+        ImagePromptPipeline(providers=[FakeCaption(events)]),
+        TaggingPipeline([forwarding]),
+    )
+    with pytest.raises(ValueError, match="ローカル"):
+        preprocess_dataset(tmp_path, pipeline)
+    assert events == []
+
+
+# 以前の抽出器の変種が残ると学習と評価が旧文を読むため、再処理で消す。作者の文は残して先頭に置く。
+def test_reprocessing_replaces_stale_variants_and_keeps_author_prompt(tmp_path):
+    make_dataset(tmp_path)
+    manifest = DatasetManifest.load(tmp_path)
+    for item in manifest.images:
+        item.caption_variants = {"short": "旧文", "standard": "旧文", "detailed": "旧文"}
+        item.extraction_trace = {"caption": {"model": "old"}}
+        item.source_prompt = "作者の文"
+        item.source_origin = "sidecar"
+    manifest.save(tmp_path)
+    pipeline = ImageTrainingPreprocessor(
+        ImagePromptPipeline(providers=[FakeCaption([])]),
+        TaggingPipeline([FakeTags([])]),
+    )
+    preprocess_dataset(tmp_path, pipeline)
+    for options in ({}, {"prompt_variant": "short"}, {"variant_seed": 3}):
+        policy, _ = next(iter(iter_samples(tmp_path, "train", **options)))
+        assert policy.prompt.startswith("作者の文。") and "旧文" not in policy.prompt
+    for item in DatasetManifest.load(tmp_path).images:
+        assert item.caption_variants == {} and item.extraction_trace == {}
+
+
+# 1枚が読めなくても、他の画像の処理と失敗の記録を続ける。
+def test_unreadable_image_is_recorded_and_others_continue(tmp_path):
+    make_dataset(tmp_path)
+    first = DatasetManifest.load(tmp_path).images[0]
+    (tmp_path / first.image_path).unlink()
+    pipeline = ImageTrainingPreprocessor(
+        ImagePromptPipeline(providers=[FakeCaption([])]),
+        TaggingPipeline([FakeTags([])]),
+    )
+    report = preprocess_dataset(tmp_path, pipeline)
+    assert report.prompts_ok == 1
+    assert (first.image_id, "tags", "unreadable") in report.failures
+    assert (first.image_id, "caption", "unreadable") in report.failures

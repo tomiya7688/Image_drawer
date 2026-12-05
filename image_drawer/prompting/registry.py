@@ -175,7 +175,7 @@ class PreprocessorRegistry:
         self.formatters[name] = formatter
 
     def register_prompt_formatter(self, name: str, formatter: PromptFormatter) -> None:
-        """廃止予定。診断用のtraining_prompt(seed)だけで使う。Datasetの経路では使われない。"""
+        """廃止予定。診断用のtraining_prompt(seed)と--dataset(preprocess_dataset)で使う。registerでは使わない。"""
         warnings.warn(
             "register_prompt_formatterは廃止予定です(Datasetのprompt builderに一本化)",
             FutureWarning,

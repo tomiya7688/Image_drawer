@@ -22,11 +22,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkpoint-space", default=None)
     parser.add_argument("--checkpoint-dim", type=int, default=None)
     args = parser.parse_args(argv)
+    if (args.checkpoint_space is None) != (args.checkpoint_dim is None):
+        parser.error("--checkpoint-spaceと--checkpoint-dimは両方指定する")
     try:
         encoder = load_text_encoder_from_settings(args.settings)
         if args.checkpoint_space is not None:
-            if args.checkpoint_dim is None:
-                parser.error("--checkpoint-spaceには--checkpoint-dimも必要")
             encoder.validate_checkpoint_space(args.checkpoint_space, args.checkpoint_dim)
         result = encoder.encode(args.prompt)
     except (OSError, ValueError, TextEncodingError) as exc:

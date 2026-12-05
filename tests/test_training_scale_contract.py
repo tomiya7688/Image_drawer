@@ -89,3 +89,8 @@ def test_nsfw_caption_benchmark_preserves_failure_denominators():
         "caption_factual_error",
         "caption_coverage",
     } <= set(benchmark["required_metrics"])
+
+
+# 抽出の条件(モデル・指示・設定)を復元できる項目を必須の報告に含める。
+def test_report_requires_extraction_fingerprint():
+    assert "extraction_config_fingerprint" in _plan()["minimum_report_fields"]

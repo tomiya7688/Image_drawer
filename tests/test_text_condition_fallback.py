@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 import pytest
 
+from image_drawer.prompting.text_condition_cli import main
 from image_drawer.prompting.text_encoder_registry import TextEncoderRegistry
 from image_drawer.prompting.text_condition import (
     HashedNgramTextEncoder,
+    SentenceTransformerEncoder,
     TextConditionEncoder,
     TextEncodingError,
     load_text_encoder_from_settings,
@@ -124,3 +126,35 @@ def test_developer_can_register_custom_text_encoder_without_arbitrary_json_impor
         TextEncoderRegistry().build(
             {"text_encoder": {"providers": [{"id": "bad", "adapter": "python:unsafe.module"}]}}
         )
+
+
+# CUDA非対応の環境ではモデルを読まずに利用不可とし、同じモデルのCPUへ進む。
+def test_cuda_provider_without_cuda_is_unavailable_before_loading(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    gpu = SentenceTransformerEncoder("gpu", "same-model", "cuda", dimension=3)
+    with pytest.raises(TextEncodingError) as caught:
+        gpu.encode("赤いリンゴ")
+    assert caught.value.kind == "unavailable"
+    assert "CUDA" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"adapter": "hashed_ngram"},
+        {"adapter": "hashed_ngram", "id": "h", "dimension": "64"},
+        {"adapter": "sentence_transformer", "id": "s", "device": "cpu"},
+    ],
+)
+def test_incomplete_encoder_settings_are_value_errors(entry):
+    with pytest.raises(ValueError, match="text encoder"):
+        TextEncoderRegistry().build({"text_encoder": {"providers": [entry]}})
+
+
+@pytest.mark.parametrize("option", [["--checkpoint-dim", "512"], ["--checkpoint-space", "x"]])
+def test_cli_requires_both_checkpoint_arguments(option, capsys):
+    with pytest.raises(SystemExit) as caught:
+        main(["--settings", "missing.json", "--prompt", "x", *option])
+    assert caught.value.code == 2
+    assert "両方" in capsys.readouterr().err

@@ -119,6 +119,7 @@
     "tagger_failed_count",
     "caption_fallback_selected_model_counts",
     "caption_failure_reason_counts",
+    "extraction_config_fingerprint",
     "nsfw_adult_caption_refusal_rate",
     "sfw_caption_refusal_rate",
     "policy_seed",

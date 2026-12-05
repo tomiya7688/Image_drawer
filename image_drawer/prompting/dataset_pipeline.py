@@ -125,7 +125,11 @@ def _restore_caption(data: dict) -> SceneDescription:
 
 # {
 #   責務: [preprocess_dataset: 全画像を3つの独立したパスで処理する]
-#   処理: [外部のモデルを拒否→①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存]
+#   処理: [
+#     外部のモデルを拒否→①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存。
+#     以前の抽出器の変種文と抽出記録は消し、作者の文(source_prompt)があれば先頭に置く。
+#     読めない画像はunreadableとして記録し、他の画像を続ける
+#   ]
 #   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 粒度選択]
 #   戻り値: [DatasetPreprocessingReport: 正常件数と失敗分母]
 #   エラー: [ValueError: 外部ホスト、またはdata_egress=externalを宣言したモデルがある]
@@ -143,8 +147,11 @@ def preprocess_dataset(
         *pipeline.tag_pipeline.providers,
         pipeline.caption_pipeline.verifier,
     )
+    # 接続先の宣言は本体(HTTPTagProvider等)か、包んでいるbackend(VisionTaggerProvider等)のどちらかが持つ。
+    # backendが方式名の文字列である抽出器もあるため、両方を調べる。
     for provider in receivers:
-        if is_external_provider(getattr(provider, "backend", provider)):
+        backend = getattr(provider, "backend", None)
+        if is_external_provider(provider) or is_external_provider(backend):
             raise ValueError("Dataset3パスの抽出はローカルAPIのみ対応です")
     manifest = DatasetManifest.load(dataset_dir)
     # 結果が異なるモデル列や整形設定で混ざらないよう、キャッシュ空間を分ける。
@@ -175,8 +182,13 @@ def preprocess_dataset(
     # ①登録画像を全てタグ処理してキャッシュする。GPUには同時に大量画像を置かない。
     tag_results: dict[str, dict] = {}
     for item in manifest.images:
-        image = _read_image(dataset_dir, item.image_path)
-        mime_type = _detect_mime(image)
+        try:
+            image = _read_image(dataset_dir, item.image_path)
+            mime_type = _detect_mime(image)
+        except (OSError, ValueError) as exc:
+            # 画像がないとキャッシュの鍵を作れないので、保存せずにこの実行の失敗として扱う。
+            tag_results[item.image_id] = {"status": "unreadable", "error": str(exc)}
+            continue
         key = pipeline.tag_pipeline.cache_key(image)
         file = cache_root / "tags" / f"{item.image_sha256}.json"
         record = _read_stage(file, key)
@@ -198,8 +210,13 @@ def preprocess_dataset(
     # ②タグが失敗した画像もCaptionを独立実行し、全画像の結果を先に保存する。
     caption_results: dict[str, dict] = {}
     for item in manifest.images:
-        image = _read_image(dataset_dir, item.image_path)
-        mime_type = _detect_mime(image)
+        try:
+            image = _read_image(dataset_dir, item.image_path)
+            mime_type = _detect_mime(image)
+        except (OSError, ValueError) as exc:
+            # 画像がないとキャッシュの鍵を作れないので、保存せずにこの実行の失敗として扱う。
+            caption_results[item.image_id] = {"status": "unreadable", "error": str(exc)}
+            continue
         key = pipeline.caption_pipeline._cache_key(image, mime_type)
         file = cache_root / "captions" / f"{item.image_sha256}.json"
         record = _read_stage(file, key)
@@ -225,6 +242,9 @@ def preprocess_dataset(
         tag = tag_results[item.image_id]
         caption = caption_results[item.image_id]
         item.quality_issues = []
+        # 以前の抽出器の変種文は学習(iter_samples)と評価がtraining_promptより先に読むので消す。
+        item.caption_variants = {}
+        item.extraction_trace = {}
         if tag["status"] != "ok" or caption["status"] != "ok":
             # 過去の抽出器が作ったタグ・Captionを今回の教師として残さない。
             item.training_prompt = ""
@@ -253,6 +273,9 @@ def preprocess_dataset(
                     composed.included,
                     composed.withheld,
                 )
+            # 作者の文はregisterと同じく学習用promptの先頭に置く。
+            if item.source_prompt:
+                prompt = f"{item.source_prompt}。{prompt}"
             item.training_prompt = prompt
             item.caption = scene.standard
             item.tags = [asdict(t) for t in prepared.normalized.tags]

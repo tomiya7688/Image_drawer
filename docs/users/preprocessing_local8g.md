@@ -48,6 +48,10 @@ python scripts/setup_local_8g_models.py
 python scripts/setup_local_8g_models.py --check
 ```
 
+取得に成功したファイルの横には、大きさを記録した`.complete`ファイルを作ります。
+記録がないか大きさが違うファイルは未取得として扱い、次の取得で照合し直します。
+手で置いたファイルも、一度取得コマンドを実行すると記録されます。
+
 `--dry-run`はネットワークを使いません。取得処理はHugging Faceへの通信が必要で、
 利用条件に同意していることが前提です。ダウンロード先を変えたい場合は
 `--models-dir E:\models\image-drawer-local8g` を3コマンドすべてに追加してください。

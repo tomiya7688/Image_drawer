@@ -10,7 +10,7 @@ from .core import PromptExtractionError, SceneDescription, normalize_prompt
 from .tag_taxonomy import CATEGORY_ORDER
 from .tagging import PreparedTags
 
-COMPOSER_VERSION = "prompt-composer-v2"
+COMPOSER_VERSION = "prompt-composer-v3"
 _TAG_THRESHOLD = 0.85
 # 絵の中身を表す区分だけを本文へ足す。区分表(tag_taxonomy)が髪・顔などへ分けるので、そこから作る。
 # 画風(style)は本文へ足さない。meta・rating・copyright・characterはCATEGORY_ORDERに含まれない。
@@ -36,6 +36,19 @@ _OPPOSITES = {
     "red dress": ("青いドレス", "blue dress"),
     "blue dress": ("赤いドレス", "red dress"),
 }
+
+
+# {
+#   責務: [_mentions: 文章がその語を含むか判定する]
+#   処理: [英数字の語は単語の境界(複数形を含む)で照合し、日本語は部分一致で照合する]
+#   引数: [text: casefold済みの文章, phrase: 調べる語]
+#   戻り値: [bool: 含めばTrue]
+# }
+def _mentions(text: str, phrase: str) -> bool:
+    word = phrase.casefold()
+    if not word.isascii():
+        return word in text
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?:e?s)?(?![a-z0-9])", text) is not None
 
 
 # {
@@ -101,10 +114,10 @@ class PromptComposer:
             if not phrase:
                 withheld.append((tag.label, "not_mapped_to_natural_japanese"))
                 continue
-            if any(opposite.casefold() in normalized for opposite in _OPPOSITES.get(label, ())):
+            if any(_mentions(normalized, opposite) for opposite in _OPPOSITES.get(label, ())):
                 withheld.append((tag.label, "conflicts_with_caption"))
                 continue
-            if phrase.casefold() in normalized or label in normalized:
+            if _mentions(normalized, phrase) or _mentions(normalized, label):
                 included.append(tag.label)
                 continue
             delimiter = "、" if has_japanese else "; "
