@@ -61,6 +61,8 @@ image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json
 
 `PromptComposer`はCaptionとタグを無条件に連結しない。タグの
 confidence（暫定0.85以上）とカテゴリで判定し、すでにCaptionにある語は重複させない。
+同じ語のタグが複数ある場合は、採用した語だけを重複とする。低信頼で保留した候補は後の同じ語を止めない。
+顔文字(`o_o`など)の下線は、Formatterと同じく残す。
 色/姿勢の既知の矛盾は保留し、rating/copyright/style/metaを肯定文へ黙って入れない。
 日本語Captionと英語Tagが混ざる場合、**辞書にないTagを不自然な英語文字列として
 追記せず保留**する。採用・保留と理由を`included_tags/withheld_tags`へ保存する。

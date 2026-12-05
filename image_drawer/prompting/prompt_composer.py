@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .core import PromptExtractionError, SceneDescription, normalize_prompt
 from .tag_taxonomy import CATEGORY_ORDER
-from .tagging import PreparedTags
+from .tagging import PreparedTags, display_label
 
 COMPOSER_VERSION = "prompt-composer-v3"
 _TAG_THRESHOLD = 0.85
@@ -102,10 +102,11 @@ class PromptComposer:
         seen: set[str] = set()
         allowed_labels = {name.casefold() for name in tags.positive_tags}
         for tag in tags.normalized.tags:
-            label = tag.label.replace("_", " ").casefold().strip()
+            # Formatterの許可判定と同じ表記にする(顔文字の下線は残る)。
+            label = display_label(tag.label).casefold().strip()
+            # 採用が確定した語だけを重複とする。保留した候補は後の同じ語を止めない。
             if label in seen:
                 continue
-            seen.add(label)
             if tag.category not in _ALLOWED_CATEGORIES:
                 withheld.append((tag.label, "excluded_category"))
                 continue
@@ -125,11 +126,13 @@ class PromptComposer:
                 withheld.append((tag.label, "conflicts_with_caption"))
                 continue
             if _mentions(normalized, phrase) or _mentions(normalized, label):
+                seen.add(label)
                 included.append(tag.label)
                 continue
             delimiter = "、" if has_japanese else "; "
             text += delimiter + phrase
             normalized = unicodedata.normalize("NFKC", text).casefold()
+            seen.add(label)
             included.append(tag.label)
         if not text.strip():
             raise PromptExtractionError("empty", "プロンプト統合後に文章が空")

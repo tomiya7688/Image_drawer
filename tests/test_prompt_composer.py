@@ -86,3 +86,45 @@ def test_english_tags_match_whole_words_only():
     raw = TagNormalizer().normalize({"general": {"sky": 0.97, "apple": 0.96, "standing": 0.95}})
     result = PromptComposer().compose(scene, TagFormatter().format(raw), 0)
     assert result.text == "whisky bottle, apples and a flying bird; sky; standing"
+
+
+# 低信頼で保留した語と同じ語が後に高信頼で現れた場合は、後の候補を採用する。
+def test_low_confidence_tag_does_not_suppress_later_candidate():
+    scene = parse_scene(
+        VisionResponse(
+            json.dumps(
+                {
+                    "summary": "An apple",
+                    "short_prompt": "An apple",
+                    "standard_prompt": "An apple",
+                    "detailed_prompt": "An apple",
+                }
+            )
+        )
+    )
+    raw = TagNormalizer(min_confidence=0).normalize(
+        {"general": {"sky": 0.4}, "background": {"sky": 0.99}}
+    )
+    result = PromptComposer().compose(scene, TagFormatter().format(raw), 0)
+    assert result.text == "An apple; sky"
+    assert result.included == ("sky",)
+
+
+# 下線を持つ顔文字は、Formatterと同じ表記で許可を調べて本文へ残す。
+def test_emoticon_tags_allowed_by_formatter_are_kept():
+    scene = parse_scene(
+        VisionResponse(
+            json.dumps(
+                {
+                    "summary": "A girl",
+                    "short_prompt": "A girl",
+                    "standard_prompt": "A girl",
+                    "detailed_prompt": "A girl",
+                }
+            )
+        )
+    )
+    raw = TagNormalizer().normalize({"general": {"o_o": 0.99, "^_^": 0.98}})
+    result = PromptComposer().compose(scene, TagFormatter().format(raw), 0)
+    assert "o_o" in result.text and "^_^" in result.text
+    assert not [r for r in result.withheld if r[1] == "filtered_by_formatter"]
