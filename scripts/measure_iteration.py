@@ -103,6 +103,22 @@ def instrumented(clock: PhaseClock):
 
 
 # {
+#   責務: [ require_clean_rollout: 異常終了した試行を含む周回を、基準時間として扱わない ]
+#   引数: [ rollout: collect_rolloutの結果 ]
+#   戻り値: []
+#   エラー: [ RuntimeError: policy_error/engine_errorで終わった試行がある ]
+# }
+def require_clean_rollout(rollout) -> None:
+    from image_drawer.training.optimizer import NON_UPDATING_END_REASONS
+
+    errors = sum(trial.end_reason in NON_UPDATING_END_REASONS for trial in rollout.trials)
+    if errors:
+        raise RuntimeError(
+            f"{errors}/{len(rollout.trials)}試行が異常終了したため、時間を採用しません"
+        )
+
+
+# {
 #   責務: [ measure_iterations: 同じ初期状態の1反復を繰り返し測り、内訳を1回取る ]
 #   処理: [
 #     1: 合成画像のdatasetを作る 2: 毎回新しいTrainerで反復0を実行し、同じ仕事量にする
@@ -137,6 +153,7 @@ def measure_iterations(canvas: int, repeat: int, workdir: Path) -> dict:
         samples = trainer._pick_samples(0, pool)
         started = time.perf_counter()
         rollout = trainer.collect_rollout(0, samples)
+        require_clean_rollout(rollout)
         trainer.update_policy(rollout)
         return time.perf_counter() - started, rollout
 
@@ -220,12 +237,15 @@ def _torch_hard_round(torch, canvas, stamps, preset, rgb):
 #   責務: [ measure_stamps: 同じスタンプ列を、numpy版と、GPUのバッチ版で合成して時間と一致を調べる ]
 #   処理: [
 #     1: 丸筆(grainなし)を選び、乱数のスタンプをバッチごとに作る 2: numpy版で1枚ずつ合成する
-#     3: GPUでB枚を同時に合成し、同じ画素になるか比べて1スタンプあたりの時間を出す
+#     3: GPUでB枚を同時に合成し、同じ画素になるか比べる
+#     4: 両方をウォームアップした後、実行順を交互にして複数回測り、中央値と生の時間を残す
 #   ]
-#   引数: [ canvas: キャンバス一辺, batches: バッチの大きさの列, steps: 1枚あたりのスタンプ数 ]
+#   引数: [ canvas: キャンバス一辺, batches: バッチの大きさの列, steps: 1枚あたりのスタンプ数, samples: 測定回数 ]
 #   戻り値: [ result: バッチごとの時間(マイクロ秒/スタンプ)と一致。CUDAが無ければ理由 ]
 # }
-def measure_stamps(canvas: int, batches: tuple[int, ...] = (1, 32, 256), steps: int = 200) -> dict:
+def measure_stamps(
+    canvas: int, batches: tuple[int, ...] = (1, 32, 256), steps: int = 200, samples: int = 3
+) -> dict:
     import numpy as np
 
     from image_drawer.drawing import raster_v2
@@ -257,37 +277,56 @@ def measure_stamps(canvas: int, batches: tuple[int, ...] = (1, 32, 256), steps: 
             ],
             axis=-1,
         )
-        buffers = [PixelBuffer(canvas, canvas) for _ in range(batch)]
-        started = time.perf_counter()
-        for step in range(steps):
-            for index in range(batch):
-                cx, cy, diameter, alpha = (int(v) for v in values[step, index])
-                rect = raster_v2.stamp_rect(cx, cy, diameter, canvas, canvas)
-                stamp = raster_v2.Stamp(cx, cy, diameter, alpha, rect)
-                xs, ys, alphas = raster_v2.stamp_alphas_np(stamp, preset, 0)
-                if len(xs):
-                    buffers[index].paint_over_many(xs, ys, rgb, alphas)
-        cpu = time.perf_counter() - started
         device = torch.device("cuda")
         color = torch.tensor(rgb, dtype=torch.int64, device=device)
         data = torch.from_numpy(values).to(device)
-        warm = torch.zeros((batch, canvas * canvas, 4), dtype=torch.int64, device=device)
-        _torch_hard_round(torch, warm, data[0], preset, color)
-        torch.cuda.synchronize()
-        started = time.perf_counter()
-        image = torch.zeros_like(warm)
-        for step in range(steps):
-            image = _torch_hard_round(torch, image, data[step], preset, color)
-        torch.cuda.synchronize()
-        gpu = time.perf_counter() - started
-        expected = np.stack(
-            [np.frombuffer(bytes(b.data), dtype=np.uint8).reshape(-1, 4) for b in buffers]
-        )
-        actual = image.cpu().numpy().astype(np.uint8)
+
+        def run_numpy(count: int) -> tuple[float, object]:
+            buffers = [PixelBuffer(canvas, canvas) for _ in range(batch)]
+            started = time.perf_counter()
+            for step in range(count):
+                for index in range(batch):
+                    cx, cy, diameter, alpha = (int(v) for v in values[step, index])
+                    rect = raster_v2.stamp_rect(cx, cy, diameter, canvas, canvas)
+                    stamp = raster_v2.Stamp(cx, cy, diameter, alpha, rect)
+                    xs, ys, alphas = raster_v2.stamp_alphas_np(stamp, preset, 0)
+                    if len(xs):
+                        buffers[index].paint_over_many(xs, ys, rgb, alphas)
+            elapsed = time.perf_counter() - started
+            pixels = [np.frombuffer(bytes(b.data), dtype=np.uint8).reshape(-1, 4) for b in buffers]
+            return elapsed, np.stack(pixels)
+
+        def run_cuda(count: int) -> tuple[float, object]:
+            image = torch.zeros((batch, canvas * canvas, 4), dtype=torch.int64, device=device)
+            torch.cuda.synchronize()
+            started = time.perf_counter()
+            for step in range(count):
+                image = _torch_hard_round(torch, image, data[step], preset, color)
+            torch.cuda.synchronize()
+            elapsed = time.perf_counter() - started
+            return elapsed, image.cpu().numpy().astype(np.uint8)
+
+        runners = {"numpy": run_numpy, "cuda": run_cuda}
+        for run in runners.values():
+            run(min(steps, 5))  # ウォームアップ
+        records: list[dict] = []
+        differing = 0
+        for sample in range(samples):
+            order = ["numpy", "cuda"] if sample % 2 == 0 else ["cuda", "numpy"]
+            measured = {name: runners[name](steps) for name in order}
+            differing = max(differing, int((measured["numpy"][1] != measured["cuda"][1]).sum()))
+            records.append(
+                {"order": order, **{f"{name}_seconds": measured[name][0] for name in order}}
+            )
         result[f"batch_{batch}"] = {
-            "numpy_us_per_stamp": cpu / (steps * batch) * 1e6,
-            "cuda_us_per_stamp": gpu / (steps * batch) * 1e6,
-            "differing_bytes": int((expected != actual).sum()),
+            **{
+                f"{name}_us_per_stamp": statistics.median(r[f"{name}_seconds"] for r in records)
+                / (steps * batch)
+                * 1e6
+                for name in runners
+            },
+            "samples": records,
+            "differing_bytes": differing,
         }
     result["device"] = torch.cuda.get_device_name(0)
     result["torch"] = torch.__version__

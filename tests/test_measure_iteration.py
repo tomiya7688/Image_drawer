@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -49,3 +52,16 @@ def test_instrumented_restores_originals():
     with measure_iteration.instrumented(measure_iteration.PhaseClock()):
         assert Engine.render is not before[0]
     assert (Engine.render, raster_v2.paint_stamps, trainer.verify_trial_replay) == before
+
+
+# {
+#   責務: [ test_rollout_with_error_trial_is_rejected: 異常終了を含む周回を基準時間にしないことを確かめる ]
+#   戻り値: []
+# }
+def test_rollout_with_error_trial_is_rejected():
+    def rollout(*reasons):
+        return SimpleNamespace(trials=[SimpleNamespace(end_reason=reason) for reason in reasons])
+
+    measure_iteration.require_clean_rollout(rollout("finish", "action_budget"))
+    with pytest.raises(RuntimeError):
+        measure_iteration.require_clean_rollout(rollout("finish", "engine_error"))
