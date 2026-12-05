@@ -51,7 +51,9 @@ image-drawer-preprocess --settings docs/users/preprocessor_settings.example.json
 ③まで成功した画像だけが`training_prompt`を持つ。失敗時に旧ラベルを残さず、
 `DatasetManifest`のハッシュ、抽出器バージョン、splitは保全する。
 失敗件数は分母込みで報告し、画像ごとに手作業のTXTを要求しない。
-再処理した画像の`caption_variants`と`extraction_trace`は消し、`source_prompt`があれば学習用promptの先頭に置く。
+再処理した画像の`caption_variants`は新しい結果から3種を作り直し、`extraction_trace`は消す。
+学習用promptは`choose_variant(seed, image_id)`で選び、`source_prompt`があれば各文の先頭に置く。
+独自の`PromptFormatter`では変種を作らない。
 読めない画像は`unreadable`として記録し、他の画像を続ける。
 
 ### 3段目の合成規則

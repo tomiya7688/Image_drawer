@@ -11,6 +11,7 @@ from pathlib import Path
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, QualityIssue
 from image_drawer.dataset.egress import is_external_provider
+from image_drawer.dataset.manifest import VARIANT_NAMES, choose_variant
 
 from .core import PromptExtractionError, SceneDescription, Subject, _detect_mime
 from .prompt_composer import COMPOSER_VERSION, PromptComposer
@@ -127,10 +128,11 @@ def _restore_caption(data: dict) -> SceneDescription:
 #   責務: [preprocess_dataset: 全画像を3つの独立したパスで処理する]
 #   処理: [
 #     外部のモデルを拒否→①全画像タグ→②全画像Caption→③整合チェック・プロンプト→manifest保存。
-#     以前の抽出器の変種文と抽出記録は消し、作者の文(source_prompt)があれば先頭に置く。
+#     以前の抽出器の変種文と抽出記録は消し、長さ別の変種を新しい結果から作り直して画像ごとに40:40:20で選ぶ
+#     (独自のPromptFormatterでは変種を作らない)。作者の文(source_prompt)があれば先頭に置く。
 #     読めない画像はunreadableとして記録し、他の画像を続ける
 #   ]
-#   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 粒度選択]
+#   引数: [dataset_dir: 登録済みDataset, pipeline: 設定済み前処理, seed: 画像ごとの長さ選択の種]
 #   戻り値: [DatasetPreprocessingReport: 正常件数と失敗分母]
 #   エラー: [ValueError: 外部ホスト、またはdata_egress=externalを宣言したモデルがある]
 # }
@@ -260,6 +262,7 @@ def preprocess_dataset(
         prepared = _restore_tags(tag)
         scene = _restore_caption(caption)
         try:
+            variants: dict[str, str] = {}
             if pipeline.prompt_formatter is not None:
                 prompt = pipeline.prompt_formatter(scene, prepared, seed)
                 if not isinstance(prompt, str) or not prompt.strip():
@@ -267,7 +270,13 @@ def preprocess_dataset(
                 included: tuple[str, ...] = ()
                 withheld: tuple[tuple[str, str], ...] = ()
             else:
-                composed = PromptComposer().compose(scene, prepared, seed)
+                # 長さ別の文を全て作り、学習用はregisterと同じく画像ごとに決定的に選ぶ。
+                composed_by_name = {
+                    name: PromptComposer().compose(scene, prepared, seed, variant=name)
+                    for name in VARIANT_NAMES
+                }
+                composed = composed_by_name[choose_variant(seed, item.image_id)]
+                variants = {name: value.text for name, value in composed_by_name.items()}
                 prompt, included, withheld = (
                     composed.text,
                     composed.included,
@@ -276,6 +285,10 @@ def preprocess_dataset(
             # 作者の文はregisterと同じく学習用promptの先頭に置く。
             if item.source_prompt:
                 prompt = f"{item.source_prompt}。{prompt}"
+                variants = {
+                    name: f"{item.source_prompt}。{text}" for name, text in variants.items()
+                }
+            item.caption_variants = variants
             item.training_prompt = prompt
             item.caption = scene.standard
             item.tags = [asdict(t) for t in prepared.normalized.tags]

@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from image_drawer.dataset import DatasetManifest, ExtractorInfo, TrainingImage, iter_samples
+from image_drawer.dataset.manifest import choose_variant
 from image_drawer.prompting import ImagePromptPipeline, ImageTrainingPreprocessor, VisionResponse
 from image_drawer.prompting.dataset_pipeline import preprocess_dataset
 from image_drawer.prompting.openai_compatible import OpenAICompatibleVisionProvider
@@ -195,7 +196,7 @@ def test_dataset_rejects_declared_external_http_tagger(tmp_path):
     assert events == []
 
 
-# 以前の抽出器の変種が残ると学習と評価が旧文を読むため、再処理で消す。作者の文は残して先頭に置く。
+# 以前の抽出器の変種が残ると学習と評価が旧文を読むため、新しいCaptionから作り直す。作者の文は先頭に置く。
 def test_reprocessing_replaces_stale_variants_and_keeps_author_prompt(tmp_path):
     make_dataset(tmp_path)
     manifest = DatasetManifest.load(tmp_path)
@@ -209,12 +210,16 @@ def test_reprocessing_replaces_stale_variants_and_keeps_author_prompt(tmp_path):
         ImagePromptPipeline(providers=[FakeCaption([])]),
         TaggingPipeline([FakeTags([])]),
     )
-    preprocess_dataset(tmp_path, pipeline)
-    for options in ({}, {"prompt_variant": "short"}, {"variant_seed": 3}):
-        policy, _ = next(iter(iter_samples(tmp_path, "train", **options)))
-        assert policy.prompt.startswith("作者の文。") and "旧文" not in policy.prompt
+    preprocess_dataset(tmp_path, pipeline, seed=5)
+    expected = {"short": "赤いリンゴ", "standard": "机の上に赤いリンゴ", "detailed": "白い背景"}
+    for name, fragment in expected.items():
+        policy, _ = next(iter(iter_samples(tmp_path, "train", prompt_variant=name)))
+        assert policy.prompt.startswith("作者の文。" + fragment) and "旧文" not in policy.prompt
     for item in DatasetManifest.load(tmp_path).images:
-        assert item.caption_variants == {} and item.extraction_trace == {}
+        assert sorted(item.caption_variants) == ["detailed", "short", "standard"]
+        # 学習用promptの長さは、registerと同じく画像ごとに選ぶ。
+        assert item.training_prompt == item.caption_variants[choose_variant(5, item.image_id)]
+        assert item.extraction_trace == {}
 
 
 # 1枚が読めなくても、他の画像の処理と失敗の記録を続ける。

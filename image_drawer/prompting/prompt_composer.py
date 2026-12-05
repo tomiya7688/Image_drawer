@@ -78,15 +78,22 @@ class PromptComposer:
     # {
     #   責務: [compose: Captionと独立タグから非空の学習プロンプトを作る]
     #   処理: [カテゴリ制限→低信頼除外→重複検知→矛盾除外→既知表現の統合]
-    #   引数: [scene: Caption結果, tags: 分類済みTagger結果, seed: 粒度選択]
+    #   引数: [scene: Caption結果, tags: 分類済みTagger結果, seed: 粒度選択, variant: 指定すればその長さを使う]
     #   戻り値: [ComposedPrompt: 人間用の文章とタグ来歴]
     # }
-    def compose(self, scene: SceneDescription, tags: PreparedTags, seed: int) -> ComposedPrompt:
+    def compose(
+        self, scene: SceneDescription, tags: PreparedTags, seed: int, variant: str | None = None
+    ) -> ComposedPrompt:
         import random
 
-        source = random.Random(seed).choices(
-            [scene.short, scene.standard, scene.detailed], weights=[40, 40, 20], k=1
-        )[0]
+        if variant is None:
+            source = random.Random(seed).choices(
+                [scene.short, scene.standard, scene.detailed], weights=[40, 40, 20], k=1
+            )[0]
+        elif variant in ("short", "standard", "detailed"):
+            source = getattr(scene, variant)
+        else:
+            raise ValueError("未知の文の長さ: " + variant)
         text = normalize_prompt(source)
         included: list[str] = []
         withheld: list[tuple[str, str]] = []
