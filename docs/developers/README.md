@@ -51,7 +51,6 @@
 - [ブラシ設定の機械可読な正本](brush_presets_v2.json)
 - [固定段階表・筆圧パターンの機械可読な正本](brush_control_levels_v2.json)
 
-
 - [アーキテクチャ](architecture.md)
 - [Workflow DSL](workflow_dsl.md)
 - [GUI実装仕様](gui.md)

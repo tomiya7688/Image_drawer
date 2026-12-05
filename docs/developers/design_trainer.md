@@ -145,7 +145,6 @@ class DrawingPolicy(Protocol):
 
 `image_drawer/prompting/text_condition.py`の`TextConditionEncoder`（多言語SentenceTransformer、384次元）は、単体の特徴抽出とCPUフォールバックまでの実装で、描画Policyの学習には接続していません。Policyが使う文章の特徴は`image_drawer/training/text_encoder*.py`です。両者は**別の意味空間**です。接続する場合は、選んだEncoderの次元と識別子をcheckpointへ伝え、学習時と推論時で混ぜません。詳しくは[Datasetの3段前処理とTextEncoder](dataset_preprocessing_text_encoder_v1.md)を参照してください。
 
-
 ```python
 class TextEncoder(Protocol):
     encoder_version: str             # 例: "hashed-ngram-v1"
