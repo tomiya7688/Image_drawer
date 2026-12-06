@@ -44,3 +44,13 @@ def test_to_tags_counts_unresolved_phrases() -> None:
     tags, missed = to_tags(["brown hair", "blue eyes", "antique shop clock"], resolver)
     assert tags == ["brown_hair", "blue_eyes"]
     assert missed == 1
+
+
+# {
+#   責務: [ test_clean_prompt_strips_deep_weight_nesting: 4段以上の入れ子の重み記法も語だけにすることを確かめる ]
+#   引数: [ なし ]
+#   戻り値: [ なし ]
+# }
+def test_clean_prompt_strips_deep_weight_nesting() -> None:
+    text = "((((brown hair:1.2):1.1):1.1):1.1)"
+    assert clean_prompt(text) == ["brown hair"]

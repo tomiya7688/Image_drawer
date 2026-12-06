@@ -7,7 +7,7 @@ ComfyUI Support Toolsのプロンプト解決API（読み取りのみ）でワ�
 注意: sd_rootは、利用者が明示した信頼できる自分のプロジェクトだけを指定する（そのコードをimportして実行する）。
 展開APIは乱数にグローバルのrandomを使うため、generate_promptsは件ごとにseedし、呼出し前の状態へ戻す。
 同じプロセスで他のスレッドが乱数を使うと再現性が崩れるので、並行して呼ばない。
-重み記法の入れ子は3段まで外す。それ以上は括弧を空白にして、残りを語句として扱う。
+重み記法の入れ子は、変化がなくなるまで外す（上限64回。それを超える入れ子は括弧を空白にして語句として扱う）。
 """
 
 from __future__ import annotations
@@ -42,8 +42,12 @@ _WILDCARD_LEFT = re.compile(r"__[^_\s][^\s]*?__")
 # }
 def clean_prompt(text: str) -> list[str]:
     text = _LORA.sub(" ", text)
-    for _ in range(3):  # 入れ子の重み記法を外から順に外す
-        text = _WEIGHT.sub(r"\1", text)
+    # 入れ子の重み記法を、変化がなくなるまで外から順に外す（上限は安全のため64回）
+    for _ in range(64):
+        stripped = _WEIGHT.sub(r"\1", text)
+        if stripped == text:
+            break
+        text = stripped
     text = _BRACKETS.sub(" ", text)
     text = _WILDCARD_LEFT.sub(" ", text)
     seen: dict[str, None] = {}

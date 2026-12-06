@@ -56,7 +56,7 @@ def main() -> None:
                 "templates": len(DEFAULT_TEMPLATES),
                 "phrases_total": phrases_total,
                 "phrase_resolved_rate": round(1 - missed_total / max(phrases_total, 1), 3),
-                "tags_median": statistics.median(tag_counts),
+                "tags_median": statistics.median(tag_counts) if tag_counts else None,
                 "tags_zero": sum(1 for n in tag_counts if n == 0),
                 "unique_tag_sets": unique,
                 "distinct_tags": len({t for r in rows for t in r["tags"]}),
