@@ -18,23 +18,22 @@ from PIL import Image
 
 from image_drawer.teacher import TeacherPainter
 
-# 教師の描画に関わるソースの一覧。どれかが変わると保存結果を作り直す。
-PAINTER_SOURCES: tuple[str, ...] = (
-    "image_drawer/teacher/painter.py",
-    "image_drawer/teacher/quantize.py",
-)
+# 教師の描画が依存するパッケージ。配下のどのPythonファイルが変わっても保存結果を作り直す
+# （描画の依存先は多いため、一部だけを指紋にすると古い結果を読むおそれがあるため）。
+PAINTER_PACKAGE = "image_drawer"
 
 
 # {
-#   責務: [ painter_version: 教師のソースの内容から版の指紋を作る ]
-#   処理: [ 1: 対象ファイルのバイト列を連結 2: SHA-256を16文字に切る ]
+#   責務: [ painter_version: 描画に関わるパッケージの全Pythonファイルの内容から版の指紋を作る ]
+#   処理: [ 1: 配下の.pyを相対パス順に並べる 2: 相対パスと内容を連結してSHA-256を作る 3: 先頭16文字に切る ]
 #   引数: [ root: リポジトリの場所 ]
 #   戻り値: [ version: 16文字の16進の指紋 ]
 # }
 def painter_version(root: Path) -> str:
     digest = hashlib.sha256()
-    for name in PAINTER_SOURCES:
-        digest.update((root / name).read_bytes())
+    for path in sorted((root / PAINTER_PACKAGE).rglob("*.py")):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
     return digest.hexdigest()[:16]
 
 
