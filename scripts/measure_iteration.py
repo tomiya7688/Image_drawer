@@ -72,6 +72,7 @@ class PhaseClock:
 @contextmanager
 def instrumented(clock: PhaseClock):
     from image_drawer.drawing import Engine, raster_v2
+    from image_drawer.drawing import engine as engine_module
     from image_drawer.drawing.stage import StageController
     from image_drawer.training import trainer
     from image_drawer.training.observation import ObservationBuilder
@@ -85,6 +86,7 @@ def instrumented(clock: PhaseClock):
         (raster_v2, "paint_stamps", "paint", False, count_stamps),
         (raster_v2, "plan_stamps", "plan", False, None),
         (Engine, "render", "composite", False, None),
+        (engine_module, "composite_on_white", "composed", False, None),
         (StageController, "propose", "controller", False, None),
         (ObservationBuilder, "build", "observation", False, None),
         (ParametricPolicy, "act", "act", False, None),
@@ -163,6 +165,8 @@ def measure_iterations(canvas: int, repeat: int, workdir: Path) -> dict:
     with instrumented(clock):
         total, rollout = one_iteration()
     phases = dict(clock.seconds)
+    # 実際に合成し直した分も「合成」に含める(件数はcomposedとして別に出す)
+    phases["composite"] = phases.get("composite", 0.0) + phases.pop("composed", 0.0)
     phases["other"] = total - sum(phases.values())
     steps = [step for trial in rollout.trials for step in trial.steps]
     renderer = phases.get("paint", 0.0) + phases.get("composite", 0.0)
@@ -187,6 +191,7 @@ def measure_iterations(canvas: int, repeat: int, workdir: Path) -> dict:
             "strokes": clock.counts["paint_calls"],
             "stamps": clock.counts["stamps"],
             "renders": clock.counts["composite_calls"],
+            "composed": clock.counts["composed_calls"],
         },
         "end_reasons": dict(Counter(trial.end_reason for trial in rollout.trials)),
     }

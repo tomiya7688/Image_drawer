@@ -12,7 +12,7 @@
 | --- | --- |
 | `Engine(width, height, profile, seed)` | `profile`は`raster-v1`（旧互換）または`brush-raster-v2`。`seed`はgrain用の固定値（0〜2^32-1） |
 | `Engine.apply(DrawingAction)` | 検証してから状態を変更します。不正なActionは`DrawingError`（`ValueError`の派生）で、状態は変わりません |
-| `Engine.render()` | 可視レイヤーを白背景へ合成した`RenderedImage`（RGBA8、alpha=255） |
+| `Engine.render()` | 可視レイヤーを白背景へ合成した`RenderedImage`（RGBA8、alpha=255）。合成の入力（可視レイヤーを下から並べた画素の全バイト）が前回と同じ間は、前回の結果を返します |
 | `Engine.layer_rows(layer_id)` | レイヤー単体のRGBA画素 |
 | `DrawingState` / `DrawingAction` / `DrawingEpisode` | `to_dict`/`from_dict`でJSON化できるデータ型。`loads_strict`は小数・指数・NaN・重複キーを拒否します |
 
