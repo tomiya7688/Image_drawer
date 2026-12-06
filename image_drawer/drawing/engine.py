@@ -19,7 +19,7 @@ from .models import (
     DrawingState,
     validate_canvas,
 )
-from .pixels import composite_on_white
+from .pixels import PixelBuffer, composite_on_white
 from .validation import DrawingError, require_int
 
 RENDERER_V1 = "raster-v1"
@@ -62,7 +62,9 @@ class RenderedImage:
 #     Engine: DrawingStateを所有し、Actionの検証・適用・合成を行う唯一の実装
 #   ]
 #   フィールド: [
-#     state: DrawingState, catalog: v2のブラシ・段階表
+#     state: DrawingState, catalog: v2のブラシ・段階表,
+#     _composite_inputs: 直前の合成に使った可視レイヤーの画素（下から上の順。未合成はNone）,
+#     _composite_rgba: その合成結果
 #   ]
 #   処理: [
 #     1: apply(action) が1件ずつ検証してから状態を変更する（失敗時は状態不変）
@@ -83,6 +85,8 @@ class Engine:
             raise DrawingError(f"unknown renderer profile: {profile!r}")
         self.catalog = catalog if catalog is not None else default_catalog()
         self.state = DrawingState(width, height, profile, seed)
+        self._composite_inputs: list[bytes] | None = None
+        self._composite_rgba = b""
 
     # {
     #   責務: [ apply: Action1件を検証して適用する ]
@@ -161,16 +165,43 @@ class Engine:
 
     # {
     #   責務: [ render: 可視レイヤーを白背景へ合成した画像を返す ]
-    #   処理: [ v1は作成順、v2はroleの固定z順（同roleは作成順）で下から上へ重ねる ]
+    #   処理: [
+    #     1: v1は作成順、v2はroleの固定z順（同roleは作成順）で下から上へ重ねる
+    #     2: 合成の入力が前回と同じなら、前回の結果を返す
+    #   ]
+    #   戻り値: [ image: 不変の合成画像 ]
     # }
     def render(self) -> RenderedImage:
         layers = [layer for layer in self.state.layers if layer.visible]
         if self.state.profile == RENDERER_V2:
             layers.sort(key=lambda layer: LAYER_ROLES_Z_ORDER.index(layer.role))
-        rgba = composite_on_white(
-            [layer.pixels for layer in layers], self.state.width, self.state.height
-        )
+        rgba = self._composite([layer.pixels for layer in layers])
         return RenderedImage(self.state.width, self.state.height, rgba)
+
+    # {
+    #   責務: [ _composite: 下から上の画素バッファを白背景へ合成する。入力が前回と同じなら合成しない ]
+    #   処理: [
+    #     1: 枚数と各バッファの全バイトを、直前の入力と比べる
+    #     2: 違えば入力の複製を保存して合成し直す
+    #   ]
+    #   引数: [ buffers: 下から上の順の可視レイヤーの画素 ]
+    #   戻り値: [ rgba: 合成結果 ]
+    #   補足: [
+    #     合成の結果はこの入力と寸法だけで決まる。書き込み元を追跡せず中身を比べるため、
+    #     画素・表示・順序のどの変化も、dataへの直接の書き込みも見落とさない
+    #   ]
+    # }
+    def _composite(self, buffers: list[PixelBuffer]) -> bytes:
+        saved = self._composite_inputs
+        if (
+            saved is None
+            or len(saved) != len(buffers)
+            or any(buffer.data != before for buffer, before in zip(buffers, saved))
+        ):
+            inputs = [bytes(buffer.data) for buffer in buffers]
+            self._composite_rgba = composite_on_white(buffers, self.state.width, self.state.height)
+            self._composite_inputs = inputs
+        return self._composite_rgba
 
     # {
     #   責務: [ layer_rows: レイヤー単体のRGBA画素を入れ子リストで返す ]
