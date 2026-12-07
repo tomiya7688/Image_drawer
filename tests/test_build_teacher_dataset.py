@@ -38,3 +38,12 @@ def test_painter_version_changes_when_package_file_changes(tmp_path: Path) -> No
     assert painter_version(tmp_path) != first
     (package / "other.py").write_text("B = 1\n", encoding="utf-8")
     assert painter_version(tmp_path) not in {first}
+
+
+def test_safe_paint_returns_error_record_instead_of_raising(tmp_path):
+    # 読めない画像は例外で全体を止めず、経路と理由を結果として返すこと。
+    from scripts.build_teacher_dataset import _safe_paint
+
+    record = _safe_paint((str(tmp_path / "missing.png"), 128, str(tmp_path), "v"))
+    assert record["path"].endswith("missing.png")
+    assert "error" in record

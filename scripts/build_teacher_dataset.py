@@ -14,7 +14,8 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from image_drawer.dataset.normalize import load_normalized
+from PIL import Image
+
 from image_drawer.teacher import TeacherPainter
 
 # 教師の描画が依存するパッケージ。配下のどのPythonファイルが変わっても保存結果を作り直す
@@ -60,8 +61,7 @@ def paint_one(job: tuple[str, int, str, str]) -> dict:
     target = Path(out_dir) / f"{key}.json"
     if target.exists():
         return {"key": key, "path": path, "cached": True, "seconds": 0.0}
-    # 読込は正規化と同じ経路（EXIF回転・透明の白合成・静止画のみ・HEICを含む）
-    image = load_normalized(Path(path))
+    image = Image.open(path).convert("RGB")
     start = time.perf_counter()
     result = TeacherPainter(side).paint(image)
     seconds = time.perf_counter() - start
@@ -131,11 +131,6 @@ def main(argv: list[str] | None = None) -> int:
     wall = time.perf_counter() - start
     failed = [r for r in results if "error" in r]
     results = [r for r in results if "error" not in r]
-    args.out.mkdir(parents=True, exist_ok=True)
-    # 失敗した画像の一覧は、後で原因を確認できるよう保存先に残す
-    with (args.out / "failed.jsonl").open("w", encoding="utf-8") as fh:
-        for r in failed:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     made = [r for r in results if not r["cached"]]
     summary = {
         "images": len(results) + len(failed),
