@@ -14,8 +14,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from PIL import Image
-
+from image_drawer.dataset.normalize import load_normalized
 from image_drawer.teacher import TeacherPainter
 
 # 教師の描画が依存するパッケージ。配下のどのPythonファイルが変わっても保存結果を作り直す
@@ -61,7 +60,8 @@ def paint_one(job: tuple[str, int, str, str]) -> dict:
     target = Path(out_dir) / f"{key}.json"
     if target.exists():
         return {"key": key, "path": path, "cached": True, "seconds": 0.0}
-    image = Image.open(path).convert("RGB")
+    # 読込は正規化と同じ経路（EXIF回転・透明の白合成・静止画のみ・HEICを含む）
+    image = load_normalized(Path(path))
     start = time.perf_counter()
     result = TeacherPainter(side).paint(image)
     seconds = time.perf_counter() - start
@@ -80,6 +80,19 @@ def paint_one(job: tuple[str, int, str, str]) -> dict:
 
 
 # {
+#   責務: [ _safe_paint: 1枚の失敗で全体を止めないよう、例外を結果として返す ]
+#   処理: [ 1: paint_oneを呼ぶ 2: 例外があれば経路と理由を返す ]
+#   引数: [ job: paint_oneと同じ ]
+#   戻り値: [ record: 成功時は保存内容、失敗時は path と error を持つ辞書 ]
+# }
+def _safe_paint(job: tuple[str, int, str, str]) -> dict:
+    try:
+        return paint_one(job)
+    except Exception as exc:  # 長時間の生成で1枚の失敗が全体を止めないため
+        return {"path": job[0], "error": f"{type(exc).__name__}: {exc}"}
+
+
+# {
 #   責務: [ main: 画像を並列に描き、結果の要約を表示する ]
 #   処理: [ 1: 画像を並べる 2: プロセスで描く 3: 時間と件数を集計する ]
 #   引数: [ argv: 引数（省略時は実行の引数）]
@@ -87,28 +100,47 @@ def paint_one(job: tuple[str, int, str, str]) -> dict:
 # }
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--images", required=True, help="画像のglob")
+    parser.add_argument("--images", default="", help="画像のglob")
+    parser.add_argument(
+        "--list", type=Path, default=None, help="画像パスを1行ずつ書いたファイル（globの代わり）"
+    )
     parser.add_argument("--side", type=int, default=128)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--limit", type=int, default=0, help="0なら全件")
     args = parser.parse_args(argv)
+    if not args.images and args.list is None:
+        parser.error("--images か --list のどちらかを指定してください")
     root = Path(__file__).resolve().parents[1]
     version = painter_version(root)
-    paths = sorted(glob.glob(args.images))
+    if args.list is not None:
+        paths = [
+            line for line in args.list.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+    else:
+        paths = sorted(glob.glob(args.images))
     if args.limit:
         paths = paths[: args.limit]
     jobs = [(p, args.side, str(args.out), version) for p in paths]
     start = time.perf_counter()
     if args.workers <= 1:
-        results = [paint_one(job) for job in jobs]
+        results = [_safe_paint(job) for job in jobs]
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
-            results = list(pool.map(paint_one, jobs))
+            results = list(pool.map(_safe_paint, jobs))
     wall = time.perf_counter() - start
+    failed = [r for r in results if "error" in r]
+    results = [r for r in results if "error" not in r]
+    args.out.mkdir(parents=True, exist_ok=True)
+    # 失敗した画像の一覧は、後で原因を確認できるよう保存先に残す
+    with (args.out / "failed.jsonl").open("w", encoding="utf-8") as fh:
+        for r in failed:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     made = [r for r in results if not r["cached"]]
     summary = {
-        "images": len(results),
+        "images": len(results) + len(failed),
+        "failed": len(failed),
+        "failed_examples": [f"{r['path']}: {r['error']}" for r in failed[:5]],
         "made": len(made),
         "cached": len(results) - len(made),
         "workers": args.workers,
