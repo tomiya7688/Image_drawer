@@ -279,6 +279,7 @@ def resolve_stroke(
         choice.stroke_segments,
         tuple(choice.stroke_dirs),
         tuple(choice.stroke_lens),
+        shape,
     )
     walked = walk_stroke(shape, prev_end, pick)
     if walked.dirs != tuple(choice.stroke_dirs) or walked.lens != tuple(choice.stroke_lens):

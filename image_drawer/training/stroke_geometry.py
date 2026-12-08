@@ -29,9 +29,10 @@ Pick = Callable[[str, "NDArray[np.bool_] | None"], int]
 # }
 @dataclass(frozen=True)
 class StrokeShape:
-    grid: int = 32
+    grid: int = 32  # 位置の格子(実効)。始点の粗い格子はgrid//fine
     max_segments: int = 4
     lengths: tuple[int, ...] = DEFAULT_LENGTHS
+    fine: int = 1  # 始点を粗い格子＋マス内の細かい位置の2段階で選ぶ時の細かさ(F)。1は従来どおり
 
     # {
     #   責務: [ __post_init__: 構成値を検証する ]
@@ -48,13 +49,33 @@ class StrokeShape:
         if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in lengths):
             raise ValueError(f"stroke_lengthsは1以上の整数にしてください: {lengths!r}")
         object.__setattr__(self, "lengths", lengths)
+        if isinstance(self.fine, bool) or not isinstance(self.fine, int) or self.fine < 1:
+            raise ValueError(f"stroke_fineは1以上の整数にしてください: {self.fine!r}")
+        if self.grid % self.fine:
+            raise ValueError(
+                f"stroke_gridはstroke_fineの倍数にしてください: {self.grid}/{self.fine}"
+            )
+
+    # {
+    #   責務: [ coarse: 始点の粗い格子の一辺(C=grid//fine) ]
+    # }
+    @property
+    def coarse(self) -> int:
+        return self.grid // self.fine
 
     # {
     #   責務: [ head_sizes: ストローク用headの出力数(設計書4節)。dir/lenは線分ごとに別head ]
     # }
     def head_sizes(self) -> dict[str, int]:
+        if self.fine == 1:  # 従来どおり(headの名前と数を変えない)
+            start = {"stroke_start": self.grid * self.grid}
+        else:  # 粗い格子(C×C)と、マス内の細かい位置(F×F)の2段階
+            start = {
+                "stroke_start": self.coarse * self.coarse,
+                "stroke_start_fine": self.fine * self.fine,
+            }
         sizes = {
-            "stroke_start": self.grid * self.grid,
+            **start,
             "stroke_mode": 2,
             "stroke_segments": self.max_segments,
         }
@@ -74,6 +95,8 @@ class StrokeShape:
             "directions": DIRECTIONS,
             "lengths": list(self.lengths),
         }
+        if self.fine > 1:  # 従来の形式のhashを保つ
+            payload["fine"] = self.fine
         text = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -143,6 +166,23 @@ def start_mask(shape: StrokeShape) -> NDArray[np.bool_]:
 
 
 # {
+#   責務: [ start_blocks: 2段階の始点について、粗いマスの許可と、粗いマスごとの細かい位置の許可を返す ]
+#   戻り値: [ (粗いマスの許可 C*C, 細かい位置の許可 (C*C, F*F)) ]
+#   処理: [ start_maskを C×F の格子に分け、粗いマスは中に1つでも許可があれば許可。細かい位置は、その粗いマスの中の許可 ]
+#   補足: [ fine=1のときは使わない。返す配列は読み取り専用 ]
+# }
+@lru_cache(maxsize=64)
+def start_blocks(shape: StrokeShape) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    fine, coarse = shape.fine, shape.coarse
+    cells = start_mask(shape).reshape(coarse, fine, coarse, fine)  # [cy, fy, cx, fx]
+    coarse_mask = cells.any(axis=(1, 3)).reshape(-1)
+    fine_masks = cells.transpose(0, 2, 1, 3).reshape(coarse * coarse, fine * fine)
+    coarse_mask.flags.writeable = False
+    fine_masks.flags.writeable = False
+    return coarse_mask, fine_masks
+
+
+# {
 #   責務: [ StrokeWalk: 1本のストロークの選択列と、確定した格子点の経路 ]
 #   フィールド: [
 #     terms: log確率とエントロピーの対象(head名, 添字, マスク)の列
@@ -198,9 +238,17 @@ def walk_stroke(shape: StrokeShape, prev_end: GridPoint | None, pick: Pick) -> S
     can_continue = prev_end is not None and bool(valid_moves(shape, prev_end).any())
     mode = take("stroke_mode", np.array([bool(cells.any()), can_continue]), 2)
     start_cell: int | None = None
-    if mode == MODE_NEW:
+    if mode == MODE_NEW and shape.fine == 1:
         start_cell = take("stroke_start", cells, shape.grid * shape.grid)
         pos = (start_cell % shape.grid, start_cell // shape.grid)
+    elif mode == MODE_NEW:
+        coarse_mask, fine_masks = start_blocks(shape)
+        coarse_index = take("stroke_start", coarse_mask, shape.coarse * shape.coarse)
+        fine_index = take("stroke_start_fine", fine_masks[coarse_index], shape.fine * shape.fine)
+        cy, cx = divmod(coarse_index, shape.coarse)
+        fy, fx = divmod(fine_index, shape.fine)
+        pos = (cx * shape.fine + fx, cy * shape.fine + fy)
+        start_cell = pos[1] * shape.grid + pos[0]
     else:
         assert prev_end is not None
         pos = prev_end
@@ -244,14 +292,20 @@ def replay_pick(
     requested: int,
     dirs: tuple[int, ...],
     lens: tuple[int, ...],
+    shape: StrokeShape | None = None,
 ) -> Pick:
     def pick(name: str, mask: NDArray[np.bool_] | None) -> int:
         if name == "stroke_mode":
             return mode
-        if name == "stroke_start":
+        if name in ("stroke_start", "stroke_start_fine"):
             if start_cell is None:
                 raise ValueError("stroke_startがありません")
-            return start_cell
+            if shape is None or shape.fine == 1:
+                return start_cell
+            gx, gy = start_cell % shape.grid, start_cell // shape.grid
+            if name == "stroke_start":
+                return (gy // shape.fine) * shape.coarse + gx // shape.fine
+            return (gy % shape.fine) * shape.fine + gx % shape.fine
         if name == "stroke_segments":
             return requested - 1
         kind, _, text = name.rpartition("_")
