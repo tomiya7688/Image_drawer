@@ -6,7 +6,8 @@ Codex・Claude・ChatGPT・Copilot共通の**リンクポータル**です。全
 2. **設計が先**: 設計書に該当する節が無い作業は、実装せず設計PRを先に出します。→[実装マップ](docs/developers/implementation_map.md)
 3. **何を読むか**: 作業ごとの設計書・実装先・テストは、実装マップの経路表にあります。コードの探索は[参照表](.agents/skills/image-drawer-context/SKILL.md)から。
 4. **書き方**: [コーディング規約](docs/kadoka-codex/coding_conventions.md)の対象の節だけを読みます。
-5. **確認**: PR前に `python scripts/check_local.py` を実行します。→[ローカル確認](docs/developers/local_checks.md)
+5. **確認**: PR前に `python scripts/check_local.py` と `python scripts/unit_gate.py check` を実行します。→[ローカル確認](docs/developers/local_checks.md)
+5a. **作業単位**: 設計→実装→評価→PRを1単位（目安5000行）で回します。スキル`tomiya-unit-of-work`を使います。→[作業単位の進め方](docs/developers/design_unit_of_work.md)
 6. **方針**: [実装計画](docs/kadoka/implementation_plan.md)、入力契約は[training_input_v1.json](docs/developers/training_input_v1.json)。
 7. **制約**: 既存の未コミット変更を保持します。モデル・個人画像・生成物はGit管理外です→[保存場所](data/README.md)。説明は日本語が正本です→[言語方針](docs/developers/language_policy.md)。
 8. **報告**: 現在のコード・差分・実行結果を根拠にし、確認済みと未確認を分けます。
