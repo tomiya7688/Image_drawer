@@ -182,6 +182,8 @@ class TrainConfig:
     softmax_temperature: float = 1.0
     stroke_samples: int = 12
     stroke_grid: int = 32
+    # 始点を粗い格子(stroke_grid//stroke_fine)とマス内の位置(stroke_fine)の2段階で選ぶ。1は従来どおり
+    stroke_fine: int = 1
     stroke_max_segments: int = 4
     stroke_lengths: tuple[int, ...] = DEFAULT_LENGTHS
     tail_length: int = 8
@@ -210,7 +212,7 @@ class TrainConfig:
         for name in (
             "canvas_side", "max_actions", "batch_images", "seeds_per_image",
             "iterations", "checkpoint_every", "stroke_samples", "tail_length", "summary_side",
-            "stroke_grid", "stroke_max_segments",
+            "stroke_grid", "stroke_fine", "stroke_max_segments",
         ):  # fmt: skip
             if not isinstance(getattr(self, name), int) or getattr(self, name) < 1:
                 raise ValueError(f"{name}は1以上の整数にしてください")
@@ -225,7 +227,7 @@ class TrainConfig:
             raise ValueError("stroke_samplesは2以上にしてください")
         # 型・範囲の検証はStrokeShapeが行う(整数でない値は上のループで拒否済み)。
         object.__setattr__(self, "stroke_lengths", tuple(self.stroke_lengths))
-        shape = StrokeShape(self.stroke_grid, self.stroke_max_segments, self.stroke_lengths)
+        shape = self.stroke_shape
         if shape.max_segments + 1 > self.stroke_samples:
             raise ValueError(
                 f"stroke_max_segments+1({shape.max_segments + 1})は"
@@ -258,7 +260,9 @@ class TrainConfig:
     # }
     @property
     def stroke_shape(self) -> StrokeShape:
-        return StrokeShape(self.stroke_grid, self.stroke_max_segments, self.stroke_lengths)
+        return StrokeShape(
+            self.stroke_grid, self.stroke_max_segments, self.stroke_lengths, self.stroke_fine
+        )
 
     # {
     #   責務: [to_dict: 全項目をJSON互換の辞書にする]
@@ -269,6 +273,8 @@ class TrainConfig:
         data["stroke_lengths"] = list(self.stroke_lengths)
         if not self.policy_hidden:
             del data["policy_hidden"]  # 線形は従来のconfig_hashを保つ
+        if self.stroke_fine == 1:
+            del data["stroke_fine"]  # 従来の始点(1段階)なら従来のconfig_hashを保つ
         if self.text_gain == 1.0:
             del data["text_gain"]  # 既定なら従来のconfig_hashを保つ
         del data["update_device"]  # 計算先は結果を変えないのでハッシュに含めない

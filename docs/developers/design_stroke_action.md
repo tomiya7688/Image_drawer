@@ -118,7 +118,7 @@ Engine の `stroke_v2{samples}` は変えません。変えるのは、Policy �
 
 ## 9. 細かい符号の案（2段階の始点、未実装）
 
-状態: 2026-12-04、設計と手本の測定のみです。実測は[design_practice_learning.md](design_practice_learning.md) 15章にあります。
+状態: 2026-12-04に設計、2026-12-08に実装（`StrokeShape.fine`、既定1は従来どおり）。品質の実測は[design_practice_learning.md](design_practice_learning.md) 15章。方策の学習の効果（L3）は未確認です。
 
 G=32では、128pxの細かい筆（2px幅の修正・細い輪郭）を表せず、教師の手本の忠実度が下がります（0.773→0.648）。格子を1px相当のG=128にすると0.724まで戻ります。ただし、G×Gを1つのsoftmaxにすると始点が16384通りになるため、次のように分けます。
 
@@ -130,5 +130,12 @@ G=32では、128pxの細かい筆（2px幅の修正・細い輪郭）を表せ�
 - 実効の格子は G_eff=32×F=128 です。座標は `x_q8 = round((gx+0.5)/G_eff × (side-1) × 256)`、`gx = 粗いx×F + 細かいx` とします。
 - 線分の端点と長さ段階は、細かい格子の整数座標で表します。長さ段階は 1,2,3,4,6,8,12,16,24,32（細かい格子の単位）を第一候補とします（測定は15章）。
 - 解像度に依存しないよう、座標は正規化した位置（`side-1`との比）で持ちます。キャンバスが大きくなれば、Fを増やして細かさを保ちます。
-- 実装時に変更する箇所: `StrokeShape`（`fine`を追加。既定は1で、現行の挙動とhash互換）、`head_sizes`・`head_hash`、逐次マスク（細かい格子で判定）、`action_codec`、`teacher/quantize.py`。互換検査は既存のhead hash不一致の拒否で足ります。
+- 実装: `StrokeShape.fine`（既定1）を追加し、`grid`は実効の格子（G_eff）、粗い格子は`grid//fine`（`StrokeShape.coarse`）とした。fine=1のときはhead名・数・head hashが従来と一致する。fine>1のときは`stroke_start`（C×C）と`stroke_start_fine`（F×F）の2つのhead、`start_blocks`で粗いマスの許可と、その中の細かい位置の許可を作る。`walk_stroke`は粗い→細かいの順に選び、`replay_pick`は`shape`を受けて記録済みの始点を2段階に分ける。`config.stroke_fine`（既定1、既定なら設定のハッシュに入れない）。教師の量子化（`teacher/quantize.py`）は実効の格子をそのまま使うので変更なし。
 - 方向を32通りにする案は未測定です。測定の後に採否を決めます。
+
+## 10. 評価
+
+- 単体（L1）: `tests/training/test_stroke_fine.py` 5件（細かさの検査と既定の互換、2段階のheadの数、粗い許可と細かい許可の整合、walkとreplayの経路一致、細かい位置が選んだ粗いマスの中に限られる）。既存の`tests/training`全件が通過（2026-12-08）。
+- 互換: `StrokeShape()`と`StrokeShape(32,4,fine=1)`のhashが一致することを確認。既存のcheckpointとconfig_hashは変わらない。
+- 忠実度（L2）: 手本の忠実度は、同じ格子（実効G=128）で量子化した結果の測定（[design_practice_learning.md](design_practice_learning.md) 15章、0.724）が根拠。本実装はその格子を方策が選べる形にするもので、忠実度そのものは追加で改善しない。
+- 方策の学習（L3）: 未実施。2段階の始点で学習した方策が、既定の32マスより絵を良くするかは、GPUでの学習とM1〜M6の判定が必要（クラウドでは未確認）。
