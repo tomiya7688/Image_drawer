@@ -10,6 +10,8 @@ import argparse
 import glob
 import hashlib
 import json
+import os
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -17,6 +19,12 @@ from pathlib import Path
 from PIL import Image
 
 from image_drawer.teacher import TeacherPainter
+
+# 共通キューの協調中断。キューが渡す環境変数だけを読む（キューの外では何もしない）。
+# 要求ファイル SHARED_QUEUE_PREEMPT_FILE が存在すれば中断、SHARED_QUEUE_RESUME=1 は再開。
+# 共通キューのヘルパー preempt_support.py と同じ規約（直接の import は場所に依存しないため使わない）。
+ENV_PREEMPT_FILE = "SHARED_QUEUE_PREEMPT_FILE"
+EXIT_PREEMPTED = 75
 
 # 教師の描画が依存するパッケージ。配下のどのPythonファイルが変わっても保存結果を作り直す
 # （描画の依存先は多いため、一部だけを指紋にすると古い結果を読むおそれがあるため）。
@@ -75,7 +83,10 @@ def paint_one(job: tuple[str, int, str, str]) -> dict:
         "seconds": seconds,
     }
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    # 一時ファイルへ書いてから置換する。途中で止められても、読める不完全なJSONを残さないため。
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, target)
     return {"key": key, "path": path, "cached": False, "seconds": seconds}
 
 
@@ -123,21 +134,36 @@ def main(argv: list[str] | None = None) -> int:
         paths = paths[: args.limit]
     jobs = [(p, args.side, str(args.out), version) for p in paths]
     start = time.perf_counter()
-    if args.workers <= 1:
-        results = [_safe_paint(job) for job in jobs]
-    else:
-        with ProcessPoolExecutor(max_workers=args.workers) as pool:
-            results = list(pool.map(_safe_paint, jobs))
+    # 中断要求は「画像のまとまり（workers件）の境界」で確かめる。
+    # 各画像はその場で保存済みなので、境界で止めれば保存の途中になる画像は残らない。
+    batch_size = max(1, args.workers)
+    results: list[dict] = []
+    pool = ProcessPoolExecutor(max_workers=args.workers) if args.workers > 1 else None
+    try:
+        for offset in range(0, len(jobs), batch_size):
+            if _preempt_requested():
+                break
+            batch = jobs[offset : offset + batch_size]
+            if pool is None:
+                results.extend(_safe_paint(job) for job in batch)
+            else:
+                results.extend(pool.map(_safe_paint, batch))
+    finally:
+        if pool is not None:
+            pool.shutdown()
+    preempted = len(results) < len(jobs)
     wall = time.perf_counter() - start
     failed = [r for r in results if "error" in r]
     results = [r for r in results if "error" not in r]
     made = [r for r in results if not r["cached"]]
     summary = {
+        "total": len(jobs),
         "images": len(results) + len(failed),
         "failed": len(failed),
         "failed_examples": [f"{r['path']}: {r['error']}" for r in failed[:5]],
         "made": len(made),
         "cached": len(results) - len(made),
+        "preempted": preempted,
         "workers": args.workers,
         "side": args.side,
         "version": version,
@@ -147,7 +173,23 @@ def main(argv: list[str] | None = None) -> int:
         else None,
     }
     print(json.dumps(summary, ensure_ascii=False))
+    if preempted:
+        # 保存済みの分は残してある。再実行（SHARED_QUEUE_RESUME=1）で保存済みを飛ばして続きから進む。
+        sys.stdout.flush()
+        sys.exit(EXIT_PREEMPTED)
     return 0
+
+
+# {
+#   責務: [ _preempt_requested: 共通キューから中断要求が出ているかを返す ]
+#   処理: [ 1: 協調中断ヘルパーの要求確認を呼ぶ ]
+#   引数: [ ]
+#   戻り値: [ requested: 要求が出ていればTrue ]
+#   補足: [ 試験で差し替えられるように関数に分けている ]
+# }
+def _preempt_requested() -> bool:
+    path = os.environ.get(ENV_PREEMPT_FILE)
+    return bool(path) and os.path.exists(path)
 
 
 if __name__ == "__main__":
