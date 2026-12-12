@@ -39,6 +39,7 @@ Image Drawerを実装・拡張・レビューする人向けです。
 - DSL
 - GUI実装仕様
 - 学習・評価仕様
+- [教師データの一括生成](developers/design_teacher_dataset_build.md): 停止・再開・JSON API・GUIタブ・CLIの仕組み
 - Part Bank
 - Workflow Search
 - 先行研究

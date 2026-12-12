@@ -53,6 +53,12 @@ def _load_extractor_settings(registry, path: str) -> list[str]:
 #   ]
 # }
 def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["teacher"]:
+        # 教師描画（build / stop / status / api）は image_drawer.teacher.build の入口へ渡す
+        from image_drawer.teacher.build import main as teacher_main
+
+        return teacher_main(args[1:])
     parser = argparse.ArgumentParser(prog="image-drawer-dataset")
     commands = parser.add_subparsers(dest="command", required=True)
     register = commands.add_parser("register", help="画像のディレクトリをDatasetに登録する")
@@ -149,3 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     print(report.to_json())
     return 1 if report.errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -18,6 +18,7 @@ from image_drawer.gui.controller import (
     Generating,
 )
 
+from image_drawer.gui.teacher_build import TeacherBuildModel, TeacherBuildView
 from image_drawer.gui.dataset_panel import (
     DatasetPanelModel,
     Registering,
@@ -381,6 +382,7 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
     registry = policies if policies is not None else default_policies([], None)
     tabs.add(GenerationView(tabs, GenerationController(registry), replay), text="生成")
     tabs.add(DatasetView(tabs, DatasetPanelModel()), text="Dataset")
+    tabs.add(TeacherBuildView(tabs, TeacherBuildModel()).frame, text="教師描画")
     return replay
 
 

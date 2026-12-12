@@ -11,8 +11,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-part-bank = ["Pillow>=12.3.0,<13"]
-dataset = ["Pillow>=12.3.0,<13"]
+part-bank = ["Pillow>=12.3.0,<13", "pillow-heif>=1.7,<2"]
+dataset = ["Pillow>=12.3.0,<13", "pillow-heif>=1.7,<2"]
 train = ["numpy>=1.26,<3", "Pillow>=12.3.0,<13"]
 train-gpu = ["numpy>=1.26,<3", "torch>=2.4", "Pillow>=12.3.0,<13"]  # 方策勾配をGPUで計算(GTX 1080はcu126版: --index-url https://download.pytorch.org/whl/cu126)
 tagger = ["numpy>=1.26,<3", "onnxruntime>=1.18,<2", "Pillow>=12.3.0,<13"]
