@@ -90,8 +90,8 @@ def shrunk_mae(large: NDArray[np.uint8], base: NDArray[np.uint8]) -> float:
 
 # {
 #   責務: [ main: 実画像を抽出して、倍率と太さの規則ごとの差を測る ]
-#   処理: [ 1: 引数、描画できる大きさ、画像数を検査する 2: 抽出した画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
-#   エラー: [ 再生でActionが拒否された場合と、等倍の再生が一致しない場合はRuntimeError ]
+#   処理: [ 1: 引数、描画できる大きさ、画像数を検査する 2: 画像を読み、読めないもの（ValueError）は除外して理由を数える 3: 有効な画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
+#   エラー: [ 再生でActionが拒否された場合と、等倍の再生が一致しない場合はRuntimeError。有効画像が--n枚に届かない場合はargparseの終了 ]
 #   引数: [ argv: コマンド引数 ]
 #   戻り値: [ code: 終了コード ]
 #   副作用: [ --outへ集計値を書く(画像は保存しない) ]
@@ -122,8 +122,21 @@ def main(argv: list[str] | None = None) -> int:
     random.Random(args.seed).shuffle(files)
     rows: dict = {f"x{k}/{rule}": [] for k in args.factors for rule in RULES}
     white = []
-    for index, path in enumerate(files[: args.n]):
-        result = TeacherPainter(args.side).paint(load_normalized(path))
+    # 読めない画像（アニメーションGIFや壊れたファイル）は除外して理由を数え、有効な--n枚になるまで次へ進む
+    skipped_reasons: dict[str, int] = {}
+    valid = 0
+    for path in files:
+        if valid >= args.n:
+            break
+        try:
+            source = load_normalized(path)
+        except ValueError as error:
+            # ファイル名は含めず、理由の種類だけを数える（私的なファイル名を報告へ出さないため）
+            reason = str(error)
+            skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+            continue
+        valid += 1
+        result = TeacherPainter(args.side).paint(source)
         base, rejected = replay(result.actions, args.side, 1, "fixed")
         if rejected or not np.array_equal(base, result.image):
             raise RuntimeError("等倍の再生が教師の絵と一致しません")
@@ -135,11 +148,16 @@ def main(argv: list[str] | None = None) -> int:
                     # 一部が欠けた再生は同じ絵の比較にならないため、集計しない
                     raise RuntimeError(f"{rule}のx{k}で{rejected}個のActionが拒否されました")
                 rows[f"x{k}/{rule}"].append(shrunk_mae(large, base))
-        print(f"{index + 1}/{args.n}", flush=True)
+        print(f"{valid}/{args.n}", flush=True)
+    if valid < args.n:
+        ap.error(
+            f"読める画像が足りません: 有効{valid}枚 < --n {args.n}（除外{sum(skipped_reasons.values())}枚）"
+        )
     report = {
         "n": len(white),
         "side": args.side,
         "seed": args.seed,
+        "skipped": {"count": sum(skipped_reasons.values()), "reasons": skipped_reasons},
         "white_mae": statistics.mean(white),
         "results": {
             name: {

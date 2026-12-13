@@ -55,9 +55,22 @@ def _load_extractor_settings(registry, path: str) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["teacher"]:
-        # 教師描画（build / stop / status / api）は image_drawer.teacher.build の入口へ渡す
-        from image_drawer.teacher.build import main as teacher_main
-
+        # 教師描画（build / stop / status / api）は image_drawer.teacher.build の入口へ渡す。
+        # numpyなどは教師描画の時だけ必要なので、他のサブコマンドはこの分岐を通らず影響を受けない
+        try:
+            from image_drawer.teacher.build import main as teacher_main
+        except ImportError as exc:
+            print(
+                json.dumps(
+                    {
+                        "error": type(exc).__name__,
+                        "message": f"teacherには依存(numpyなど)が必要です: {exc}",
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+            return 2
         return teacher_main(args[1:])
     parser = argparse.ArgumentParser(prog="image-drawer-dataset")
     commands = parser.add_subparsers(dest="command", required=True)
