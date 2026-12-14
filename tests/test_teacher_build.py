@@ -156,16 +156,23 @@ def test_concurrent_writes_to_same_key_use_unique_temp_files_and_do_not_collide(
         return original_replace(src, dst)
 
     build.os.replace = spy
+    errors: list[BaseException] = []
+
+    def write(i: int) -> None:
+        try:
+            build._write_json(target, {"n": i})
+        except BaseException as exc:  # スレッド内の失敗を取りこぼさず、あとで検査する
+            errors.append(exc)
+
     try:
-        threads = [
-            threading.Thread(target=build._write_json, args=(target, {"n": i})) for i in range(8)
-        ]
+        threads = [threading.Thread(target=write, args=(i,)) for i in range(8)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
     finally:
         build.os.replace = original_replace
+    assert errors == []  # 8本とも例外なく書けた
     assert len(set(seen)) == 8  # 再試行で同じ名前が複数回出てもよいが、8本とも別名
     assert json.loads(target.read_text(encoding="utf-8"))["n"] in range(8)
     assert [p.name for p in tmp_path.iterdir()] == [target.name]
@@ -193,19 +200,55 @@ def test_stop_before_first_submit_returns_without_painting(tmp_path):
     assert build.status(out)["made"] == 0
 
 
-def test_stop_request_after_start_is_kept_and_stale_one_is_ignored(tmp_path):
+def test_stop_requests_are_written_to_a_separate_file_per_run_id(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     # 古い実行 R1 を見て書かれた停止要求は、新しい実行 R2 には効かない
     build._write_json(out / build.STATE_FILE, {"state": "completed", "run_id": "R1"})
     build.request_stop(out)
+    assert build.control_path(out, "R1").exists()
     assert build.stop_requested(out, "R1") == "user"
     assert build.stop_requested(out, "R2") is None
-    # R2 の開始後に書かれた要求は、R2 に効く（開始時に消されない）
+    # R2 の開始後に書かれた要求は別の宛先へ書かれ、R1 向けの要求を上書きも消去もしない
     build._write_json(out / build.STATE_FILE, {"state": "running", "run_id": "R2"})
     build.request_stop(out)
+    assert build.control_path(out, "R2") != build.control_path(out, "R1")
     assert build.stop_requested(out, "R2") == "user"
+    assert build.stop_requested(out, "R1") == "user"
     assert build.status(out)["stop_requested"] is True
+
+
+def test_stop_destination_depends_on_each_output_folder(tmp_path):
+    first, second = tmp_path / "a", tmp_path / "b"
+    build.request_stop(first)
+    assert build.status(first)["stop_requested"] is True
+    assert not second.exists()  # 別の保存先へは何も書かない
+
+
+def test_stop_written_right_after_begin_run_reaches_that_run(tmp_path):
+    # 受理（begin_run）の直後に書かれた停止は、その実行IDの宛先へ届き、描画を始めずに止める
+    paths = _make_images(tmp_path / "src", 3)
+    out = tmp_path / "out"
+    handle = build.begin_run(paths, SIDE, out, 1, 0)
+    assert build.status(out)["state"] == "running"
+    build.request_stop(out)
+    assert build.control_path(out, handle.run_id).exists()
+    assert build.finish_run(handle, lambda _e: None) == build.EXIT_STOPPED
+    assert build.status(out)["made"] == 0
+    assert not (out / build.LOCK_FILE).exists()
+
+
+def test_begin_run_removes_stop_requests_for_other_runs_only(tmp_path):
+    paths = _make_images(tmp_path / "src", 1)
+    out = tmp_path / "out"
+    build.request_stop(out)  # 実行IDなし（none）向け
+    stale = build.control_path(out, None)
+    assert stale.exists()
+    handle = build.begin_run(paths, SIDE, out, 1, 0)
+    assert not stale.exists()
+    build.request_stop(out)
+    assert build.control_path(out, handle.run_id).exists()
+    build.finish_run(handle, lambda _e: None)
 
 
 def test_stop_arriving_after_start_is_not_deleted_by_execute(tmp_path, monkeypatch):
@@ -225,17 +268,16 @@ def test_stop_arriving_after_start_is_not_deleted_by_execute(tmp_path, monkeypat
 
 
 def test_stop_control_file_is_published_atomically(tmp_path, monkeypatch):
-    # control.json は一意な一時ファイルへ書いてから置換する
+    # control ファイルは一意な一時ファイルへ書いてから置換する
     names: list[str] = []
     original = build.os.replace
     monkeypatch.setattr(
         build.os, "replace", lambda s, d: (names.append(Path(s).name), original(s, d))[1]
     )
     build.request_stop(tmp_path)
-    assert names and names[0] != build.CONTROL_FILE and names[0].endswith(".tmp")
-    assert (
-        json.loads((tmp_path / build.CONTROL_FILE).read_text(encoding="utf-8"))["command"] == "stop"
-    )
+    target = build.control_path(tmp_path, None)
+    assert names and names[0] != target.name and names[0].endswith(".tmp")
+    assert json.loads(target.read_text(encoding="utf-8"))["command"] == "stop"
 
 
 def test_stale_lock_reclaim_is_serialized_by_guard(tmp_path, monkeypatch):
@@ -392,15 +434,28 @@ def test_api_run_status_stop_and_errors(tmp_path, monkeypatch):
     events = _run_api(monkeypatch, io.StringIO(json.dumps(run) + "\n"))
     assert [e["event"] for e in events] == ["run"]
     assert events[0]["code"] == build.EXIT_COMPLETED
-    commands = [
-        {"cmd": "status", "out": str(out)},
-        {"cmd": "stop", "out": str(out)},
-        {"cmd": "bogus"},
-        {"cmd": "quit"},
-    ]
-    stdin = "".join(json.dumps(c) + "\n" for c in commands) + "{bad\n"
+    # 不正なJSONを quit より前に置き、そのあとの status にも応答することを確かめる
+    stdin = (
+        json.dumps({"cmd": "status", "out": str(out)})
+        + "\n{bad\n"
+        + json.dumps({"cmd": "stop", "out": str(out)})
+        + "\n"
+        + json.dumps({"cmd": "bogus"})
+        + "\n"
+        + json.dumps({"cmd": "status", "out": str(out)})
+        + "\n"
+        + json.dumps({"cmd": "quit"})
+        + "\n"
+    )
     events = _run_api(monkeypatch, io.StringIO(stdin))
-    assert [e["event"] for e in events] == ["status", "stop_requested", "error"]
+    assert [e["event"] for e in events] == [
+        "status",
+        "error",
+        "stop_requested",
+        "error",
+        "status",
+    ]
+    assert events[4]["stop_requested"] is True
     assert events[0]["made"] == 2
     assert build.status(out)["stop_requested"] is True
 
@@ -461,3 +516,179 @@ def test_api_bad_run_command_returns_error_and_keeps_serving(tmp_path, monkeypat
     events = [json.loads(line) for line in buf.getvalue().splitlines()]
     assert events[0]["event"] == "error"
     assert events[1]["event"] == "status"
+
+
+def test_api_stop_sent_right_after_run_is_not_lost(tmp_path, monkeypatch):
+    # run の直後に送られた stop は、描画の開始前でも、その run の実行IDの宛先へ届く
+    import threading
+
+    paths = _make_images(tmp_path / "src", 3)
+    listing = tmp_path / "list.txt"
+    listing.write_text("\n".join(paths) + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    stop_written = threading.Event()
+    original_stop, original_batch = build.request_stop, build.run_batch
+
+    def request_stop(path):
+        original_stop(path)
+        stop_written.set()
+
+    def run_batch(*args, **kwargs):
+        assert stop_written.wait(30)  # stop の書込みを待ってから描画の確認へ進める
+        return original_batch(*args, **kwargs)
+
+    monkeypatch.setattr(build, "request_stop", request_stop)
+    monkeypatch.setattr(build, "run_batch", run_batch)
+    stdin = (
+        json.dumps({"cmd": "run", "list": str(listing), "out": str(out), "side": SIDE, "id": 3})
+        + "\n"
+        + json.dumps({"cmd": "stop", "out": str(out)})
+        + "\n"
+    )
+    events = _run_api(monkeypatch, io.StringIO(stdin))
+    run = next(e for e in events if e["event"] == "run")
+    assert run["id"] == 3 and run["code"] == build.EXIT_STOPPED
+    assert build.status(out)["made"] == 0
+
+
+def test_lock_is_published_with_owner_and_no_empty_lock_remains(tmp_path, monkeypatch):
+    lock = tmp_path / build.LOCK_FILE
+    seen: list[str] = []
+    original = build.os.replace
+
+    def spy(src, dst):
+        if Path(dst) == lock:
+            seen.append(Path(src).read_text(encoding="ascii"))  # 公開の前に所有者が書き終わっている
+        return original(src, dst)
+
+    monkeypatch.setattr(build.os, "replace", spy)
+    token = build._acquire_lock(lock)
+    assert seen and token in seen[0] and seen[0].startswith(str(build.os.getpid()))
+    build._release_lock(lock, token)
+    # 書込みに失敗しても、空のロックも一時ファイルも残らない
+    monkeypatch.setattr(
+        build.Path, "write_text", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full"))
+    )
+    with pytest.raises(OSError):
+        build._acquire_lock(lock)
+    monkeypatch.undo()
+    assert not lock.exists()
+    assert [p.name for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
+
+
+def test_all_images_failing_exits_nonzero_and_records_failed_state(tmp_path):
+    bad = tmp_path / "broken.png"
+    bad.write_bytes(b"not an image")
+    out = tmp_path / "out"
+    code = build.execute([str(bad)], SIDE, out, 1, 0, lambda _e: None)
+    assert code == build.EXIT_FAILED != build.EXIT_COMPLETED
+    assert build.status(out)["state"] == "failed"
+    assert not (out / build.LOCK_FILE).exists()
+
+
+def test_partial_failure_with_saved_images_still_completes(tmp_path):
+    good = _make_images(tmp_path / "src", 1)
+    bad = tmp_path / "broken.png"
+    bad.write_bytes(b"not an image")
+    out = tmp_path / "out"
+    assert (
+        build.execute([*good, str(bad)], SIDE, out, 1, 0, lambda _e: None) == build.EXIT_COMPLETED
+    )
+
+
+def test_queue_preempt_takes_priority_over_user_stop(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    build.request_stop(out)
+    request = tmp_path / "preempt.json"
+    request.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(build.ENV_PREEMPT_FILE, str(request))
+    assert build.stop_requested(out, None) == "queue"
+
+
+def test_stop_cancels_submitted_but_unstarted_images(tmp_path, monkeypatch):
+    # workers=1 でも、停止を検出した後に2枚目以降を着手しない（保存は1枚だけ）
+    paths = _make_images(tmp_path / "src", 4)
+    out = tmp_path / "out"
+    _stop_after(monkeypatch, checks=1, out=out)
+    outcome = build.run_batch([(p, SIDE, str(out), "v") for p in paths], 1, out, lambda _e: None)
+    assert outcome["stopped"] == "user"
+    assert len(outcome["results"]) == 1
+    assert outcome["remaining"] == 3
+    assert build.status(out)["made"] == 1
+
+
+def test_failed_file_error_still_writes_final_state_and_releases_lock(tmp_path):
+    paths = _make_images(tmp_path / "src", 1)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / build.FAILED_FILE).mkdir()  # failed.jsonl を開けない（ディレクトリ）
+    with pytest.raises(OSError):
+        build.execute(paths, SIDE, out, 1, 0, lambda _e: None)
+    assert build.status(out)["state"] == "completed"  # running を残さない
+    assert not (out / build.LOCK_FILE).exists()
+
+
+def test_api_survives_deeply_nested_json(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    deep = "[" * 100000 + "]" * 100000
+    stdin = deep + "\n" + json.dumps({"cmd": "status", "out": str(out)}) + "\n"
+    events = _run_api(monkeypatch, io.StringIO(stdin))
+    assert [e["event"] for e in events] == ["error", "status"]
+
+
+def test_rejected_run_response_carries_id(tmp_path, monkeypatch):
+    paths = _make_images(tmp_path / "src", 1)
+    listing = tmp_path / "list.txt"
+    listing.write_text(paths[0] + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / build.LOCK_FILE).write_text(str(build.os.getpid()), encoding="ascii")  # 生きている持ち主
+    run = {"cmd": "run", "list": str(listing), "out": str(out), "side": SIDE, "id": 11}
+    events = _run_api(monkeypatch, io.StringIO(json.dumps(run) + "\n"))
+    assert events[0]["event"] == "error" and events[0]["id"] == 11
+    # 実行中の2件目の run の拒否にも id が付く
+    import threading
+
+    gate = threading.Event()
+    original = build.run_batch
+
+    def slow(*args, **kwargs):
+        assert gate.wait(30)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(build, "run_batch", slow)
+    other = tmp_path / "out2"
+    first = {**run, "out": str(other), "id": 1}
+    second = {**run, "out": str(other), "id": 2}
+
+    def lines():
+        yield json.dumps(first) + "\n"
+        yield json.dumps(second) + "\n"
+        gate.set()
+
+    events = _run_api(monkeypatch, lines())
+    rejected = next(e for e in events if e["event"] == "error")
+    assert rejected["id"] == 2 and "実行中" in rejected["message"]
+    assert next(e for e in events if e["event"] == "run")["id"] == 1
+
+
+@pytest.mark.parametrize("bad_id", ["1e999", "-1e999", "1.5", '"7"', "true", "null"])
+def test_api_rejects_non_integer_ids_without_echoing_them(tmp_path, monkeypatch, bad_id):
+    paths = _make_images(tmp_path / "src", 1)
+    listing = tmp_path / "list.txt"
+    listing.write_text(paths[0] + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    stdin = '{"cmd": "run", "list": %s, "out": %s, "id": %s}\n' % (
+        json.dumps(str(listing)),
+        json.dumps(str(out)),
+        bad_id,
+    )
+    monkeypatch.setattr(build.sys, "stdin", io.StringIO(stdin))
+    buf = io.StringIO()
+    monkeypatch.setattr(build.sys, "stdout", buf)
+    assert build.serve_api() == 0
+    text = buf.getvalue()
+    assert "Infinity" not in text and "NaN" not in text
+    (event,) = [json.loads(line) for line in text.splitlines()]
+    assert event["event"] == "error" and "id" not in event
+    assert not out.exists()  # 拒否した run は何も始めない

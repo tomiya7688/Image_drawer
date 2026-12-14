@@ -1,6 +1,6 @@
 """教師描画画面。開始・停止・状態確認を行う。描画の実体は image_drawer.teacher.build で、CLIと同じ関数を呼ぶ。
 
-停止は保存先の control.json に書く。CLIから止めた場合も、この画面の表示は状態ファイルから読むため一致する。
+停止は保存先の control-<実行ID>.json に書く。開始時の保存先を覚え、欄を書き換えても開始した実行へ停止が届く。CLIから止めた場合も、この画面の表示は状態ファイルから読むため一致する。
 """
 
 from __future__ import annotations
@@ -15,13 +15,15 @@ from image_drawer.teacher import build
 
 # {
 #   責務: [ TeacherBuildModel: 描画の開始・停止・状態の読み取りを、GUIから独立して行う ]
-#   処理: [ 1: 開始は別スレッドで execute を呼ぶ 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は control.json に書く ]
-#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone） ]
+#   処理: [ 1: 開始は受理（ロックと実行IDの確定）を同期で行い、描画は別スレッドで行う 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は開始時の保存先へ書く ]
+#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone） ]
 # }
 class TeacherBuildModel:
     def __init__(self) -> None:
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.thread: threading.Thread | None = None
+        self.run_out: Path | None = None
+        self.last_error: str | None = None
 
     # {
     #   責務: [ running: 描画が実行中かを返す ]
@@ -31,43 +33,69 @@ class TeacherBuildModel:
         return self.thread is not None and self.thread.is_alive()
 
     # {
-    #   責務: [ start: 描画を別スレッドで開始する。実行中なら何もしない ]
-    #   処理: [ 1: 実行中かを確かめる 2: 画像一覧を読み、execute を別スレッドで呼ぶ 3: 結果をキューへ積む ]
+    #   責務: [ start: 描画を開始する。実行中なら何もしない ]
+    #   処理: [
+    #     1: 実行中かを確かめる 2: 画像一覧を読む 3: begin_run で排他ロックと実行IDを同期で確定し、開始時の保存先を覚える
+    #     4: finish_run を別スレッドで呼び、結果をキューへ積む
+    #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
-    #   戻り値: [ started: 開始したらTrue ]
+    #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない時はFalse（理由は last_error。実行中なら None） ]
     #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く ]
+    #   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている ]
     # }
     def start(self, list_file: Path, out: Path, side: int, workers: int) -> bool:
+        self.last_error = None
         if self.running():
             return False
         try:
             paths = build._read_list(list_file)
         except OSError as exc:
-            self.events.put({"event": "error", "message": f"一覧を読めません: {exc}"})
+            self.last_error = f"一覧を読めません: {exc}"
+            self.events.put({"event": "error", "message": self.last_error})
             return False
         # 前の実行の残りイベントを、新しい実行の表示へ混ぜないため空にする
         while not self.events.empty():
             self.events.get_nowait()
+        try:
+            handle = build.begin_run(paths, side, out, workers, 0)
+        except OSError as exc:
+            self.last_error = f"保存先を使えません: {exc}"
+            self.events.put({"event": "error", "message": self.last_error})
+            return False
 
         def work() -> None:
             try:
-                code = build.execute(paths, side, out, workers, 0, self.events.put)
+                code = build.finish_run(handle, self.events.put)
                 self.events.put({"event": "finished", "code": code})
             except Exception as exc:  # 画面を落とさず、理由を表示へ渡す
                 self.events.put({"event": "error", "message": f"{type(exc).__name__}: {exc}"})
 
+        self.run_out = out
         self.thread = threading.Thread(target=work, name="teacher-build", daemon=True)
         self.thread.start()
         return True
 
     # {
-    #   責務: [ stop: 実行中の描画に停止を要求する（保存済みは残る） ]
-    #   引数: [ out: 保存先 ]
-    #   戻り値: [ なし ]
-    #   副作用: [ 保存先へ control.json を書く ]
+    #   責務: [ target_out: 停止・状態の対象の保存先を返す。実行中は開始時の保存先、そうでなければ指定の保存先 ]
+    #   引数: [ fallback: 実行中でない時に使う保存先（画面の入力欄の値など。無ければNone） ]
+    #   戻り値: [ out: 対象の保存先。決められなければNone ]
     # }
-    def stop(self, out: Path) -> None:
-        build.request_stop(out)
+    def target_out(self, fallback: Path | None) -> Path | None:
+        if self.running() and self.run_out is not None:
+            return self.run_out
+        return fallback
+
+    # {
+    #   責務: [ stop: 描画に停止を要求する（保存済みは残る）。実行中なら開始時の保存先へ書く ]
+    #   引数: [ out: 実行中でない時の保存先 ]
+    #   戻り値: [ なし ]
+    #   副作用: [ 保存先へ control-<実行ID>.json を書く ]
+    # }
+    def stop(self, out: Path | None = None) -> None:
+        target = self.target_out(out)
+        if target is None:
+            raise ValueError("保存先がありません")
+        build.request_stop(target)
 
     # {
     #   責務: [ status: 保存先の状態（件数・停止要求・実行の状態）を返す ]
@@ -135,18 +163,23 @@ class TeacherBuildView:
         except RuntimeError as exc:  # 別の実行が保存先を使用中
             self.message.set(str(exc))
             return
-        self.message.set("開始しました" if started else "実行中です")
+        if started:
+            self.message.set("開始しました")
+        else:
+            self.message.set(self.model.last_error or "実行中です")
 
     # {
-    #   責務: [ stop: 実行中の描画に停止を要求する ]
+    #   責務: [ stop: 描画に停止を要求する。実行中は開始時の保存先へ、そうでなければ入力欄の保存先へ書く ]
     #   戻り値: [ なし ]
     # }
     def stop(self) -> None:
-        if not self.out_var.get():
+        field = Path(self.out_var.get()) if self.out_var.get() else None
+        target = self.model.target_out(field)  # 実行中は開始時の保存先（欄の現在値ではない）
+        if target is None:
             self.message.set("保存先を指定してください")
             return
         try:
-            self.model.stop(Path(self.out_var.get()))
+            self.model.stop(target)
         except OSError as exc:
             self.message.set(f"停止を要求できませんでした: {exc}")
             return
@@ -157,9 +190,10 @@ class TeacherBuildView:
     #   戻り値: [ なし ]
     # }
     def refresh(self) -> None:
-        if not self.out_var.get():
+        target = self.model.target_out(Path(self.out_var.get()) if self.out_var.get() else None)
+        if target is None:
             return
-        s = self.model.status(Path(self.out_var.get()))
+        s = self.model.status(target)
         self.message.set(
             f"{s['state']}: 完了 {s['made']} / 失敗 {s['failed']} / 停止要求 {s['stop_requested']}"
         )

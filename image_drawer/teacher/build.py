@@ -1,9 +1,10 @@
 """教師の描画を画像ごとに保存しながら並列に実行する。停止と再開に対応する。
 
-- 停止: 保存先の control.json に stop を書く（CLI・GUI・別プロセスのどれからでもよい）。
-  新規の投入を止め、実行中の画像を終えてから止まる。保存済みの画像は残る。
+- 停止: 保存先の control-<実行ID>.json に stop を書く（CLI・GUI・別プロセスのどれからでもよい）。
+  実行IDごとに宛先が分かれるので、前の実行向けの要求は今の実行に効かず、今の実行向けの要求は消えない。
+  未着手の画像の投入を取り消し、実行中の画像を終えてから止まる。保存済みの画像は残る。
 - 共通キューの協調中断: 環境変数 SHARED_QUEUE_PREEMPT_FILE のファイルが存在すれば同じく止まる
-  （終了コード75）。キューのコードは import しない。環境変数の規約だけを読む。
+  （終了コード75）。利用者の停止要求より先に判定する。キューのコードは import しない。環境変数の規約だけを読む。
 - 再開: 同じコマンドをもう一度実行する。保存済みの画像（版が同じもの）は読み飛ばす。
 - 結果の保存先は作業用フォルダで、リポジトリには入れない。
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import glob
 import hashlib
 import json
@@ -49,12 +51,13 @@ LEGACY_PAINTER_VERSIONS: dict[str, tuple[str, ...]] = {
     "50ddcd8ebdb90fab": ("826847b07d02aaf9",),
 }
 
-CONTROL_FILE = "control.json"
+CONTROL_PREFIX = "control-"  # 停止要求のファイル名は control-<実行ID>.json
 LOCK_FILE = "run.lock"
 STATE_FILE = "state.json"
 FAILED_FILE = "failed.jsonl"
 ENV_PREEMPT_FILE = "SHARED_QUEUE_PREEMPT_FILE"
 EXIT_COMPLETED = 0
+EXIT_FAILED = 1  # 1枚も保存できず、失敗だけが残った
 EXIT_PREEMPTED = 75  # 共通キューの協調中断（キューが要求した）
 EXIT_STOPPED = 3  # 利用者が停止した（CLI・GUI・API）
 _EMIT_LOCK = threading.Lock()  # JSON APIの出力行を直列にする
@@ -156,55 +159,64 @@ def _safe_paint(job: tuple[str, int, str, str]) -> dict:
 
 
 # {
-#   責務: [ _control_targets: control.json の停止要求が、指定の実行に向けたものかを返す ]
-#   処理: [ 1: command が stop か確かめる 2: 要求を書いた時点で見えていた実行ID（after_run）が、今の実行IDと同じか比べる ]
-#   引数: [ control: control.json の内容（無ければNone）, run_id: 実行ID（実行が無い・不明ならNone）]
-#   戻り値: [ ok: 停止要求があり、その実行に向いていればTrue ]
-#   補足: [ 実行IDで世代を区別する。新しい実行の開始前に書かれた要求（after_run が古い実行ID）は、新しい実行には効かない。
-#           開始後に届いた要求（開始後の state.json の実行IDを見て書かれたもの）は効く ]
+#   責務: [ control_path: 指定の実行に向けた停止要求のファイルの場所を返す ]
+#   処理: [ 1: 実行IDをファイル名へ入れる 2: 実行IDが無ければ none とする ]
+#   引数: [ out: 保存先, run_id: 実行ID（実行が無い・不明ならNone）]
+#   戻り値: [ path: control-<実行ID>.json の場所 ]
 # }
-def _control_targets(control: dict | None, run_id: str | None) -> bool:
-    if not control or control.get("command") != "stop":
-        return False
-    return control.get("after_run") == run_id
+def control_path(out: Path, run_id: str | None) -> Path:
+    return out / f"{CONTROL_PREFIX}{run_id or 'none'}.json"
 
 
 # {
-#   責務: [ stop_requested: 利用者の停止要求か、共通キューの協調中断要求が出ているかを返す ]
-#   処理: [ 1: 保存先の control.json が、この実行（run_id）向けの stop なら停止 2: 環境変数の要求ファイルがあれば中断 ]
+#   責務: [ _control_targets: 指定の実行に向けた停止要求があるかを返す ]
+#   処理: [ 1: その実行ID専用のファイルだけを読む 2: command が stop か確かめる ]
+#   引数: [ out: 保存先, run_id: 実行ID（実行が無い・不明ならNone）]
+#   戻り値: [ ok: 停止要求があればTrue ]
+#   補足: [ 実行IDごとに宛先が別なので、前の実行の要求で今の要求を上書きしない。新しい実行は自分のIDの要求だけを見る ]
+# }
+def _control_targets(out: Path, run_id: str | None) -> bool:
+    control = _read_json(control_path(out, run_id))
+    return bool(control) and control.get("command") == "stop"
+
+
+# {
+#   責務: [ stop_requested: 共通キューの協調中断要求か、利用者の停止要求が出ているかを返す ]
+#   処理: [ 1: 環境変数の要求ファイルがあれば中断（利用者の要求より先） 2: この実行（run_id）向けの停止要求があれば停止 ]
 #   引数: [ out: 保存先, run_id: この実行のID（省略時はNone）]
-#   戻り値: [ reason: "user" / "queue" / None（要求なし） ]
+#   戻り値: [ reason: "queue" / "user" / None（要求なし） ]
 # }
 def stop_requested(out: Path, run_id: str | None = None) -> str | None:
-    if _control_targets(_read_json(out / CONTROL_FILE), run_id):
-        return "user"
     preempt = os.environ.get(ENV_PREEMPT_FILE)
     if preempt and os.path.exists(preempt):
         return "queue"
+    if _control_targets(out, run_id):
+        return "user"
     return None
 
 
 # {
-#   責務: [ request_stop: 保存先の実行に停止を要求する（実行中のプロセスが次の投入前に見る） ]
-#   処理: [ 1: state.json から今見える実行IDを読む 2: その実行IDを after_run に入れて control.json を原子的に公開する ]
+#   責務: [ request_stop: 保存先の今の実行に停止を要求する（実行中のプロセスが次の投入前に見る） ]
+#   処理: [ 1: state.json から今見える実行IDを読む 2: その実行ID専用の control ファイルを原子的に公開する ]
 #   引数: [ out: 保存先 ]
 #   戻り値: [ なし ]
-#   副作用: [ 保存先へ control.json を書く（一意な一時ファイルへ書いてから置換） ]
+#   副作用: [ 保存先へ control-<実行ID>.json を書く（一意な一時ファイルへ書いてから置換） ]
 # }
 def request_stop(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     state = _read_json(out / STATE_FILE) or {}
-    _write_json(out / CONTROL_FILE, {"command": "stop", "after_run": state.get("run_id")})
+    run_id = state.get("run_id")
+    _write_json(control_path(out, run_id), {"command": "stop", "run_id": run_id})
 
 
 # {
-#   責務: [ run_batch: 画像の並びを描き、停止要求が出たら新規の投入を止めて終える ]
+#   責務: [ run_batch: 画像の並びを描き、停止要求が出たら未着手の投入を取り消して終える ]
 #   処理: [
-#     0: 最初の投入の前に停止・中断要求を確かめ、出ていれば何も投入しない 1: 同時に投入する数を workers の2倍に抑え、完了したものから次を投入する
-#     2: 停止要求が出たら新規の投入を止め、実行中の分だけ終えてから止まる
+#     0: 最初の投入の前に停止・中断要求を確かめ、出ていれば何も投入しない 1: 同時に投入する数を workers に抑え、完了したものから次を投入する
+#     2: 停止要求が出たら新規の投入を止め、投入済みで未着手の画像を取り消し、実行中の分だけ終えてから止まる
 #     3: 進捗を emit へ渡す
 #   ]
-#   引数: [ jobs: (画像のパス, 解像度, 保存先, 版) の並び, workers: 同時実行数, out: 保存先, emit: 進捗の受け口, run_id: 停止要求の世代を区別する実行ID ]
+#   引数: [ jobs: (画像のパス, 解像度, 保存先, 版) の並び, workers: 同時実行数, out: 保存先, emit: 進捗の受け口, run_id: 停止要求の宛先を決める実行ID ]
 #   戻り値: [ outcome: results・failed・remaining・stopped（停止の理由、無ければNone） ]
 #   副作用: [ 保存先へ画像ごとのJSONを書く ]
 # }
@@ -221,8 +233,9 @@ def run_batch(
     if stopped:
         emit({"event": "stop_requested", "reason": stopped})
     pending: Iterator = iter(jobs)
-    window = max(1, workers) * 2
-    with ProcessPoolExecutor(max_workers=max(1, workers)) as pool:
+    # 実行中の数だけを投入する。先に積むと、停止しても未着手の画像が待たされるため
+    window = max(1, workers)
+    with ProcessPoolExecutor(max_workers=window) as pool:
         futures = (
             {}
             if stopped
@@ -235,13 +248,17 @@ def run_batch(
                 record = fut.result()
                 (failed if "error" in record else results).append(record)
                 emit({"event": "progress", "done": len(results) + len(failed), "total": len(jobs)})
-                if stopped is None:
-                    stopped = stop_requested(out, run_id)
-                    if stopped:
-                        emit({"event": "stop_requested", "reason": stopped})
-                if stopped is None:
-                    for job in _take(pending, 1):
-                        futures[pool.submit(_safe_paint, job)] = job
+            if stopped is None:
+                stopped = stop_requested(out, run_id)
+                if stopped:
+                    emit({"event": "stop_requested", "reason": stopped})
+            if stopped:
+                for fut in list(futures):
+                    if fut.cancel():  # まだ着手していない投入を取り消す
+                        futures.pop(fut)
+            else:
+                for job in _take(pending, window - len(futures)):
+                    futures[pool.submit(_safe_paint, job)] = job
     remaining = len(jobs) - len(results) - len(failed)
     return {"results": results, "failed": failed, "remaining": remaining, "stopped": stopped}
 
@@ -262,13 +279,77 @@ def _take(it: Iterable, n: int) -> list:
 
 
 # {
-#   責務: [ execute: 1回分の描画を実行し、状態と失敗一覧を保存先へ書く ]
+#   責務: [ RunHandle: begin_run が確定した1回分の実行の情報（ロック・実行ID・描画の仕事）を持つ ]
+#   フィールド: [ out: 保存先, side: 解像度, workers: 同時実行数, version: 版, run_id: 実行ID, lock: ロックの場所, token: ロックの所有者ID, jobs: 描画の仕事 ]
+# }
+@dataclasses.dataclass
+class RunHandle:
+    out: Path
+    side: int
+    workers: int
+    version: str
+    run_id: str
+    lock: Path
+    token: str
+    jobs: list[tuple[str, int, str, str]]
+
+
+# {
+#   責務: [ begin_run: 1回分の実行を受理する。ロックと実行IDを同期的に確定し、開始の状態を公開する ]
 #   処理: [
-#     1: 排他ロックを取る 2: 新しい実行IDで開始を記録する（前の実行向けの停止要求は効かない） 3: 描画する 4: 状態・失敗一覧・要約を書く
+#     1: 排他ロックを取る（所有者の情報を書き終えてから公開する） 2: 新しい実行IDを決める
+#     3: 開始の記録（state.json）を書く。以後に届く停止要求は、この実行IDの宛先へ書かれる
+#     4: 他の実行ID向けの古い停止要求を消す
 #   ]
+#   引数: [ paths: 画像のパス, side: 解像度, out: 保存先, workers: 同時実行数, limit: 件数の上限（0は全件） ]
+#   戻り値: [ handle: finish_run へ渡す実行の情報 ]
+#   副作用: [ 保存先へ run.lock・state.json を書き、古い control-*.json を消す。失敗時はロックを外す ]
+#   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている、OSError: 保存先へ書けない ]
+# }
+def begin_run(paths: Sequence[str], side: int, out: Path, workers: int, limit: int) -> RunHandle:
+    root = Path(__file__).resolve().parents[2]
+    version = painter_version(root)
+    out.mkdir(parents=True, exist_ok=True)
+    # 同じ保存先で二つ目の実行を始めると、動いている実行の状態を壊すため、排他で止める
+    lock = out / LOCK_FILE
+    token = _acquire_lock(lock)
+    try:
+        if limit:
+            paths = list(paths)[:limit]
+        jobs = [(p, side, str(out), version) for p in paths]
+        run_id = uuid.uuid4().hex
+        # 開始の記録が世代の境界。これ以後の停止要求は、この実行ID専用の宛先へ書かれる
+        _write_json(
+            out / STATE_FILE,
+            {"state": "running", "run_id": run_id, "pid": os.getpid(), "images": len(jobs)},
+        )
+        _remove_other_controls(out, run_id)
+    except BaseException:
+        _release_lock(lock, token)
+        raise
+    return RunHandle(out, side, workers, version, run_id, lock, token, jobs)
+
+
+# {
+#   責務: [ _remove_other_controls: 他の実行ID向けの古い停止要求のファイルを消す ]
+#   引数: [ out: 保存先, run_id: 今の実行ID（このIDのファイルは消さない） ]
+#   戻り値: [ なし ]
+#   副作用: [ 保存先の control-*.json を削除する（消せないものは無視する） ]
+# }
+def _remove_other_controls(out: Path, run_id: str) -> None:
+    keep = control_path(out, run_id).name
+    for path in out.glob(f"{CONTROL_PREFIX}*.json"):
+        if path.name != keep:
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
+# {
+#   責務: [ execute: 1回分の描画を受理して実行し、状態と失敗一覧を保存先へ書く ]
+#   処理: [ 1: begin_run で排他ロックと実行IDを確定する 2: finish_run で描画し、状態・失敗一覧・要約を書く ]
 #   引数: [ paths: 画像のパス, side: 解像度, out: 保存先, workers: 同時実行数, limit: 件数の上限（0は全件）, emit: 進捗の受け口 ]
-#   戻り値: [ code: 0=完了、3=利用者が停止、75=共通キューの協調中断 ]
-#   副作用: [ 保存先へ state.json・failed.jsonl を書く（control.json は消さない） ]
+#   戻り値: [ code: 0=完了、1=1枚も保存できず失敗のみ、3=利用者が停止、75=共通キューの協調中断 ]
+#   副作用: [ 保存先へ state.json・failed.jsonl を書く ]
 # }
 def execute(
     paths: Sequence[str],
@@ -278,16 +359,7 @@ def execute(
     limit: int,
     emit: Callable[[dict], None],
 ) -> int:
-    root = Path(__file__).resolve().parents[2]
-    version = painter_version(root)
-    out.mkdir(parents=True, exist_ok=True)
-    # 同じ保存先で二つ目の実行を始めると、動いている実行の停止要求を消してしまうため、排他で止める
-    lock = out / LOCK_FILE
-    token = _acquire_lock(lock)
-    try:
-        return _execute_locked(paths, side, out, workers, limit, emit, version)
-    finally:
-        _release_lock(lock, token)
+    return finish_run(begin_run(paths, side, out, workers, limit), emit)
 
 
 # {
@@ -357,8 +429,9 @@ def _os_unlock(fd: int) -> None:
 # {
 #   責務: [ _acquire_lock: 保存先の排他ロックを取る。持ち主のプロセスが死んでいれば残ったロックを外して取り直す ]
 #   処理: [
-#     1: ガードを取り、取得・回収を他の実行と直列にする 2: O_EXCLで作る
-#     3: 既にあれば中のPIDが生きているか確かめる 4: 死んでいれば外して1回だけ取り直す（ガードの中なので割り込まれない）
+#     1: ガードを取り、取得・回収を他の実行と直列にする 2: ロックが既にあれば中のPIDが生きているか確かめる
+#     3: 死んでいれば外して1回だけ取り直す（ガードの中なので割り込まれない）
+#     4: 所有者の情報を一時ファイルへ書き終えてから os.replace で公開する（空のロックを残さない）
 #   ]
 #   引数: [ lock: ロックファイルのパス ]
 #   戻り値: [ token: 自分が作ったロックの所有者ID（解放時に照合する）]
@@ -369,23 +442,20 @@ def _acquire_lock(lock: Path) -> str:
     token = uuid.uuid4().hex
     with _lock_guard(lock):
         for attempt in range(2):
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
+            if lock.exists():
                 owner = _read_lock_pid(lock)
                 if attempt == 0 and owner is not None and not _pid_alive(owner):
                     lock.unlink(missing_ok=True)  # 異常終了で残ったロックなので外す
                     continue
-                raise RuntimeError(
-                    f"同じ保存先で別の実行が動いています（{lock}、PID {owner}）"
-                ) from None
+                raise RuntimeError(f"同じ保存先で別の実行が動いています（{lock}、PID {owner}）")
+            # 途中で終了しても所有者の無いロックを残さないため、書き終えた内容を置換で公開する
+            tmp = lock.with_name(f"{lock.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
-                os.write(fd, f"{os.getpid()}:{token}".encode("ascii"))
+                tmp.write_text(f"{os.getpid()}:{token}", encoding="ascii")
+                os.replace(tmp, lock)
             except BaseException:
-                os.close(fd)
-                lock.unlink(missing_ok=True)
+                tmp.unlink(missing_ok=True)
                 raise
-            os.close(fd)
             return token
     raise RuntimeError(f"ロックを取れませんでした: {lock}")
 
@@ -449,49 +519,60 @@ def _pid_alive(pid: int) -> bool:
 
 
 # {
-#   責務: [ _execute_locked: 排他を取った後の描画の本体を行う ]
-#   処理: [ 1: 新しい実行IDで状態を記録する 2: 描画し結果と終了コードを返す ]
-#   引数: [ paths: 画像パス, side: 解像度, out: 保存先, workers: 同時実行数, limit: 件数上限, emit: 進捗の送り先, version: 版 ]
-#   戻り値: [ code: 終了コード ]
-#   副作用: [ 保存先の control.json・state.json・failed.jsonl を書く ]
+#   責務: [ finish_run: 受理済みの実行（begin_run の結果）を描画し、結果を保存先へ書いてロックを外す ]
+#   処理: [
+#     1: 描画する 2: failed.jsonl を書く（失敗しても最終状態は必ず書く） 3: 状態・要約を書く
+#     4: 画像を1枚も保存できず失敗だけなら 1、停止なら 3 / 75、それ以外は 0 を返す 5: 最後にロックを外す
+#   ]
+#   引数: [ handle: begin_run の結果, emit: 進捗の受け口 ]
+#   戻り値: [ code: 0=完了、1=1枚も保存できず失敗のみ、3=利用者が停止、75=共通キューの協調中断 ]
+#   副作用: [ 保存先の state.json・failed.jsonl を書く。running を残さない ]
 # }
-def _execute_locked(
-    paths: Sequence[str],
-    side: int,
-    out: Path,
-    workers: int,
-    limit: int,
-    emit: Callable[[dict], None],
-    version: str,
-) -> int:
-    run_id = uuid.uuid4().hex
-    # 開始の記録が世代の境界。これより前に書かれた停止要求（前の実行の ID を見たもの）は、この実行には効かない
-    _write_json(
-        out / STATE_FILE,
-        {"state": "running", "run_id": run_id, "pid": os.getpid(), "images": len(paths)},
-    )
-    if limit:
-        paths = list(paths)[:limit]
-    jobs = [(p, side, str(out), version) for p in paths]
-    _write_json(
-        out / STATE_FILE,
-        {"state": "running", "run_id": run_id, "pid": os.getpid(), "images": len(jobs)},
-    )
-    emit({"event": "start", "images": len(jobs), "version": version})
-    start = time.perf_counter()
-    outcome = run_batch(jobs, workers, out, emit, run_id)
-    wall = time.perf_counter() - start
-    with (out / FAILED_FILE).open("w", encoding="utf-8") as fh:
-        for r in outcome["failed"]:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    summary = build_summary(outcome, side, version, workers, wall)
-    state = "stopped" if outcome["stopped"] else "completed"
-    _write_json(out / STATE_FILE, {"state": state, "run_id": run_id, **summary})
-    emit({"event": "summary", **summary})
+def finish_run(handle: RunHandle, emit: Callable[[dict], None]) -> int:
+    out, run_id = handle.out, handle.run_id
+    try:
+        emit({"event": "start", "images": len(handle.jobs), "version": handle.version})
+        start = time.perf_counter()
+        try:
+            outcome = run_batch(handle.jobs, handle.workers, out, emit, run_id)
+        except BaseException as exc:
+            # 描画の異常でも running のまま残さない
+            with contextlib.suppress(Exception):
+                _write_json(
+                    out / STATE_FILE,
+                    {"state": "error", "run_id": run_id, "error": type(exc).__name__},
+                )
+            raise
+        wall = time.perf_counter() - start
+        summary = build_summary(outcome, handle.side, handle.version, handle.workers, wall)
+        code = _exit_code(outcome)
+        state = {EXIT_COMPLETED: "completed", EXIT_FAILED: "failed"}.get(code, "stopped")
+        try:
+            with (out / FAILED_FILE).open("w", encoding="utf-8") as fh:
+                for r in outcome["failed"]:
+                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        finally:
+            # failed.jsonl を書けなくても、最終状態は必ず書く
+            _write_json(out / STATE_FILE, {"state": state, "run_id": run_id, **summary})
+        emit({"event": "summary", **summary})
+        return code
+    finally:
+        _release_lock(handle.lock, handle.token)
+
+
+# {
+#   責務: [ _exit_code: 描画の結果から終了コードを決める ]
+#   処理: [ 1: 共通キューの中断なら 75 2: 利用者の停止なら 3 3: 保存0件かつ失敗ありなら 1 4: それ以外は 0 ]
+#   引数: [ outcome: run_batch の戻り値 ]
+#   戻り値: [ code: 終了コード ]
+# }
+def _exit_code(outcome: dict) -> int:
     if outcome["stopped"] == "queue":
         return EXIT_PREEMPTED
     if outcome["stopped"] == "user":
         return EXIT_STOPPED
+    if outcome["failed"] and not outcome["results"]:
+        return EXIT_FAILED
     return EXIT_COMPLETED
 
 
@@ -529,24 +610,27 @@ def build_summary(outcome: dict, side: int, version: str, workers: int, wall: fl
 def status(out: Path) -> dict:
     made = sum(1 for p in out.glob("*.json") if _is_cache_name(p.stem)) if out.exists() else 0
     failed_file = out / FAILED_FILE
-    failed = sum(1 for _ in failed_file.open(encoding="utf-8")) if failed_file.exists() else 0
+    try:
+        with failed_file.open(encoding="utf-8") as fh:
+            failed = sum(1 for _ in fh)
+    except OSError:  # 無い・開けない失敗一覧は0件として扱う
+        failed = 0
     state = _read_json(out / STATE_FILE) or {}
-    control = _read_json(out / CONTROL_FILE) or {}
     return {
         "state": state.get("state", "none"),
         "made": made,
         "failed": failed,
-        "stop_requested": _control_targets(control, state.get("run_id")),
+        "stop_requested": _control_targets(out, state.get("run_id")),
     }
 
 
 # {
 #   責務: [ serve_api: 標準入力の1行1命令のJSONを処理し、結果をJSON行で標準出力へ返す ]
 #   処理: [
-#     1: 命令の読取は常にこのスレッドで行い、run は別スレッドで実行する（実行中も status・stop を受け付ける）
-#     2: run の結果は、その run の応答として実行の終了時に返す（命令に id があれば応答にも付ける）
+#     1: 命令の読取は常にこのスレッドで行い、run は受理（ロックと実行IDの確定）だけを同期で行って別スレッドで描画する（実行中も status・stop を受け付ける）
+#     2: run の結果は、その run の応答として実行の終了時に返す（命令に id があれば応答にも付ける。拒否した run の error にも付ける）
 #     3: 実行は同時に1件。実行中の2件目の run は error を返す 4: quit・入力の終端では実行中の run の終了を待つ
-#     5: 不正なJSON・未知の命令・不正な数値は error を返して続ける
+#     5: 不正なJSON（深すぎる入れ子を含む）・未知の命令・不正な数値・不正な id は error を返して続ける
 #   ]
 #   戻り値: [ code: 0 ]
 #   副作用: [ 標準出力へJSON行を書く ]
@@ -558,8 +642,8 @@ def serve_api() -> int:
             continue
         try:
             req = json.loads(line)
-        except json.JSONDecodeError as exc:
-            _emit_line({"event": "error", "message": f"invalid json: {exc}"})
+        except (ValueError, RecursionError) as exc:  # JSONDecodeError は ValueError の一種
+            _emit_line({"event": "error", "message": f"invalid json: {type(exc).__name__}"})
             continue
         cmd = req.get("cmd") if isinstance(req, dict) else None
         if cmd == "quit":
@@ -568,28 +652,42 @@ def serve_api() -> int:
             _dispatch_api(cmd, req, active)
         except (KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError) as exc:
             # 1件の命令の失敗で API 全体を落とさず、理由を error として返して続ける
-            _emit_line({"event": "error", "cmd": cmd, "message": f"{type(exc).__name__}: {exc}"})
+            extra = _safe_request_id(req) if cmd == "run" else {}
+            _emit_line(
+                {"event": "error", "cmd": cmd, "message": f"{type(exc).__name__}: {exc}", **extra}
+            )
     for thread in active:
         thread.join()
     return 0
 
 
 # {
-#   責務: [ _dispatch_api: 命令1件を処理し、結果をJSON行で出す。run は別スレッドへ渡して直ちに戻る ]
-#   処理: [ 1: run は引数を検証してスレッドで描画する 2: status は件数を返す 3: stop は停止を書く 4: 未知の命令は error を返す ]
+#   責務: [ _dispatch_api: 命令1件を処理し、結果をJSON行で出す。run は受理を同期で行い、描画は別スレッドへ渡して直ちに戻る ]
+#   処理: [
+#     1: run は id・引数を検証し、ロックと実行IDを確定してからスレッドで描画する（直後の stop がその実行に届く）
+#     2: status は件数を返す 3: stop は停止を書く 4: 未知の命令は error を返す
+#   ]
 #   引数: [ cmd: 命令名, req: 命令の辞書, active: 実行中の run のスレッド（1件まで）を入れるリスト ]
 #   戻り値: [ なし ]
-#   エラー: [ KeyError・TypeError・ValueError・OverflowError・OSError: 必須の値が無い、型・値が不正、実行できない ]
+#   エラー: [ KeyError・TypeError・ValueError・OverflowError・OSError・RuntimeError: 必須の値が無い、型・値が不正、実行できない、別の run が実行中 ]
 # }
 def _dispatch_api(cmd: object, req: dict, active: list[threading.Thread]) -> None:
     if cmd == "run":
+        extra = _request_id(req)
         active[:] = [t for t in active if t.is_alive()]
         if active:
             raise RuntimeError("別の run が実行中です")
-        job = _api_run_args(req)
-        thread = threading.Thread(target=_api_run_thread, args=(req, job), name="teacher-api-run")
+        paths, side, out, workers, limit = _api_run_args(req)
+        handle = begin_run(paths, side, out, workers, limit)  # 受理: ロックと実行IDをここで確定する
+        thread = threading.Thread(
+            target=_api_run_thread, args=(handle, extra), name="teacher-api-run"
+        )
         active.append(thread)
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            _release_lock(handle.lock, handle.token)
+            raise
     elif cmd == "status":
         _emit_line({"event": "status", **status(Path(req["out"]))})
     elif cmd == "stop":
@@ -597,6 +695,33 @@ def _dispatch_api(cmd: object, req: dict, active: list[threading.Thread]) -> Non
         _emit_line({"event": "stop_requested"})
     else:
         _emit_line({"event": "error", "message": f"unknown cmd: {cmd}"})
+
+
+# {
+#   責務: [ _request_id: 命令の id を検証して応答へ引き写す辞書にする。id は有限の整数だけ受け付ける ]
+#   引数: [ req: 命令の辞書 ]
+#   戻り値: [ extra: id があれば {"id": 値}、無ければ空の辞書 ]
+#   エラー: [ ValueError: id が整数でない（真偽値・小数・文字列・1e999 のような非有限の値を含む） ]
+# }
+def _request_id(req: dict) -> dict:
+    if "id" not in req:
+        return {}
+    raw = req["id"]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"id は整数で指定してください: {raw!r}")
+    return {"id": raw}
+
+
+# {
+#   責務: [ _safe_request_id: エラー応答へ付ける id を返す。不正な id は付けない（Infinity などを応答へ出さないため） ]
+#   引数: [ req: 命令の辞書 ]
+#   戻り値: [ extra: 有効な id があれば {"id": 値}、それ以外は空の辞書 ]
+# }
+def _safe_request_id(req: dict) -> dict:
+    try:
+        return _request_id(req)
+    except ValueError:
+        return {}
 
 
 # {
@@ -635,15 +760,18 @@ def _api_run_args(req: dict) -> tuple[list[str], int, Path, int, int]:
 
 
 # {
-#   責務: [ _api_run_thread: run 命令1件を実行し、その run の応答（または error）を返す ]
-#   引数: [ req: 元の命令（id の引き写し用）, job: _api_run_args の結果 ]
+#   責務: [ _api_run_thread: 受理済みの run を実行し、その run の応答（または error）を返す ]
+#   処理: [ 1: finish_run で描画する（ロックは finish_run が外す） 2: 終了コードと要約を応答にする 3: 例外は error 応答にする ]
+#   引数: [ handle: begin_run の結果, extra: 応答へ付ける id の辞書 ]
 #   戻り値: [ なし ]
 #   副作用: [ 標準出力へ応答を1行書く ]
 # }
-def _api_run_thread(req: dict, job: tuple[list[str], int, Path, int, int]) -> None:
-    extra = {"id": req["id"]} if "id" in req else {}
+def _api_run_thread(handle: RunHandle, extra: dict) -> None:
     try:
-        _emit_line({**_api_run(job), **extra})
+        events: list[dict] = []
+        code = finish_run(handle, events.append)
+        summary = next((e for e in reversed(events) if e.get("event") == "summary"), {})
+        _emit_line({"event": "run", "code": code, "summary": summary, **extra})
     except Exception as exc:  # 実行の失敗でも API を落とさず、この run の応答として返す
         _emit_line(
             {"event": "error", "cmd": "run", "message": f"{type(exc).__name__}: {exc}", **extra}
@@ -651,23 +779,10 @@ def _api_run_thread(req: dict, job: tuple[list[str], int, Path, int, int]) -> No
 
 
 # {
-#   責務: [ _api_run: 検証済みの引数で1回分の描画を実行する ]
-#   引数: [ job: _api_run_args の結果 ]
-#   戻り値: [ result: {"event":"run","code":終了コード} と要約 ]
-# }
-def _api_run(job: tuple[list[str], int, Path, int, int]) -> dict:
-    paths, side, out, workers, limit = job
-    events: list[dict] = []
-    code = execute(paths, side, out, workers, limit, events.append)
-    summary = next((e for e in reversed(events) if e.get("event") == "summary"), {})
-    return {"event": "run", "code": code, "summary": summary}
-
-
-# {
 #   責務: [ main: 描画の実行・停止・状態確認を行う。--api のときは標準入出力のJSON APIとして動く ]
 #   処理: [ 1: 引数を読む 2: build/stop/status/api のどれかへ振り分ける ]
 #   引数: [ argv: 引数（省略時は実行の引数）]
-#   戻り値: [ code: 終了コード（0=完了、3=利用者が停止、75=キューの協調中断）]
+#   戻り値: [ code: 終了コード（0=完了、1=1枚も保存できず失敗のみ、3=利用者が停止、75=キューの協調中断）]
 # }
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

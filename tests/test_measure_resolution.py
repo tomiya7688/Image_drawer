@@ -62,3 +62,30 @@ def test_main_rejects_bad_arguments_and_missing_images(tmp_path, capsys, extra, 
         measure_resolution.main(argv)
     assert message in capsys.readouterr().err
     assert not (tmp_path / "out.json").exists()
+
+
+# {"責務": "読めない画像の除外理由に絶対パスが残らないことを確かめる", "処理": ["壊れた画像と正常な画像を置いて実行し、報告の理由を調べる"], "引数": [], "戻り値": []}
+def test_skipped_reasons_do_not_contain_private_paths(tmp_path, monkeypatch):
+    images = tmp_path / "private_dir_name"
+    images.mkdir()
+    (images / "broken.png").write_bytes(b"not an image")
+    pixels = np.random.default_rng(0).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(images / "ok.png")
+    out = tmp_path / "out.json"
+    monkeypatch.setattr(measure_resolution.random.Random, "shuffle", lambda self, items: None)
+    argv = [
+        "--images",
+        str(images),
+        "--out",
+        str(out),
+        "--n",
+        "1",
+        "--side",
+        "64",
+        "--factors",
+        "2",
+    ]
+    assert measure_resolution.main(argv) == 0
+    text = out.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text and "private_dir_name" not in text and "broken" not in text
+    assert measure_resolution.json.loads(text)["skipped"]["count"] == 1

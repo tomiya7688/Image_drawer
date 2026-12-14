@@ -39,7 +39,7 @@ image-drawer-gui = "image_drawer.gui:main"
 image-drawer-part-bank = "image_drawer.part_bank.cli:main"
 image-drawer-preprocess = "image_drawer.prompting.cli:main"
 image-drawer-text-encode = "image_drawer.prompting.text_condition_cli:main"
-image-drawer-dataset = "image_drawer.dataset.cli:main"
+image-drawer-dataset = "image_drawer.dataset_entry:main"
 image-drawer-evaluate = "image_drawer.generalization.cli:main"
 image-drawer-draw = "image_drawer.inference.cli:main"
 

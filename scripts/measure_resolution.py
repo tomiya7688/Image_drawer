@@ -131,8 +131,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             source = load_normalized(path)
         except ValueError as error:
-            # ファイル名は含めず、理由の種類だけを数える（私的なファイル名を報告へ出さないため）
-            reason = str(error)
+            # ファイル名・絶対パスは含めず、例外の型名だけを数える（私的なパスを報告へ出さないため）
+            cause = error.__cause__
+            reason = type(error).__name__ + (f"<-{type(cause).__name__}" if cause else "")
             skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
             continue
         valid += 1

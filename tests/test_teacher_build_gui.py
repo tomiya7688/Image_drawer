@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from image_drawer.dataset.cli import main as dataset_main
+from image_drawer.dataset_entry import main as dataset_main
 from image_drawer.gui.teacher_build import TeacherBuildModel
 from image_drawer.teacher import build
 
@@ -58,3 +58,22 @@ def test_dataset_cli_teacher_status_and_stop(tmp_path, capsys):
     capsys.readouterr()
     assert dataset_main(["teacher", "status", "--out", str(out)]) == 0
     assert '"stop_requested": true' in capsys.readouterr().out
+
+
+def test_model_stop_targets_the_output_folder_used_at_start(tmp_path):
+    # 実行中に保存先の欄を書き換えても、停止は開始した実行の保存先へ届く
+    listing = _listing(tmp_path, 3)
+    out, other = tmp_path / "out", tmp_path / "other"
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    model.stop(other)  # 欄は別の場所に書き換えられている
+    assert _wait_finished(model)["event"] == "finished"
+    assert not other.exists()
+    assert model.status(out)["stop_requested"] is True
+
+
+def test_model_start_failure_reports_reason_instead_of_running(tmp_path):
+    model = TeacherBuildModel()
+    assert model.start(tmp_path / "missing.txt", tmp_path / "out", SIDE, 1) is False
+    assert model.last_error and "一覧を読めません" in model.last_error
+    assert model.running() is False
