@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
 from PIL import Image
 
-from image_drawer.dataset_entry import main as dataset_main
+from image_drawer.dataset.cli import main as dataset_main  # image-drawer-dataset の入口
 from image_drawer.gui.teacher_build import TeacherBuildModel
 from image_drawer.teacher import build
 
@@ -60,16 +61,67 @@ def test_dataset_cli_teacher_status_and_stop(tmp_path, capsys):
     assert '"stop_requested": true' in capsys.readouterr().out
 
 
-def test_model_stop_targets_the_output_folder_used_at_start(tmp_path):
+def test_model_stop_targets_the_output_folder_used_at_start(tmp_path, monkeypatch):
     # 実行中に保存先の欄を書き換えても、停止は開始した実行の保存先へ届く
     listing = _listing(tmp_path, 3)
     out, other = tmp_path / "out", tmp_path / "other"
     model = TeacherBuildModel()
+    gate = threading.Event()
+    original = build.run_batch
+
+    def held(*args, **kwargs):
+        assert gate.wait(60)  # 描画を待たせ、実行中であることを固定する
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(build, "run_batch", held)
     assert model.start(listing, out, SIDE, 1) is True
+    assert model.running() is True
     model.stop(other)  # 欄は別の場所に書き換えられている
-    assert _wait_finished(model)["event"] == "finished"
+    assert model.running() is True  # 停止要求だけでは終わっていない
+    gate.set()
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_STOPPED}
     assert not other.exists()
     assert model.status(out)["stop_requested"] is True
+
+
+def test_model_stop_is_pinned_to_run_id_obtained_at_start(tmp_path, monkeypatch):
+    # state.json の実行IDが別の実行に変わっても、停止は開始した実行のIDへ届く
+    listing = _listing(tmp_path, 1)
+    out = tmp_path / "out"
+    model = TeacherBuildModel()
+    gate = threading.Event()
+    original = build.run_batch
+
+    def held(*args, **kwargs):
+        assert gate.wait(60)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(build, "run_batch", held)
+    assert model.start(listing, out, SIDE, 1) is True
+    own = model.run_id
+    assert own
+    build._write_json(out / build.STATE_FILE, {"state": "running", "run_id": "other-run"})
+    model.stop()
+    assert build.control_path(out, own).exists()
+    assert not build.control_path(out, "other-run").exists()
+    gate.set()
+    _wait_finished(model)
+
+
+def test_model_thread_start_failure_releases_lock_and_marks_error(tmp_path, monkeypatch):
+    listing = _listing(tmp_path, 1)
+    out = tmp_path / "out"
+    model = TeacherBuildModel()
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    assert model.start(listing, out, SIDE, 1) is False
+    assert model.last_error and "描画を開始できません" in model.last_error
+    assert model.running() is False
+    assert model.status(out)["state"] == "error"
+    assert not (out / build.LOCK_FILE).exists()
 
 
 def test_model_start_failure_reports_reason_instead_of_running(tmp_path):

@@ -605,8 +605,8 @@ def test_queue_preempt_takes_priority_over_user_stop(tmp_path, monkeypatch):
     assert build.stop_requested(out, None) == "queue"
 
 
-def test_stop_cancels_submitted_but_unstarted_images(tmp_path, monkeypatch):
-    # workers=1 でも、停止を検出した後に2枚目以降を着手しない（保存は1枚だけ）
+def test_stop_does_not_start_second_image_with_one_worker(tmp_path, monkeypatch):
+    # workers=1 は同時に1枚だけ投入するので、停止を検出した後に2枚目へ着手しない（保存は1枚だけ）
     paths = _make_images(tmp_path / "src", 4)
     out = tmp_path / "out"
     _stop_after(monkeypatch, checks=1, out=out)
@@ -617,6 +617,40 @@ def test_stop_cancels_submitted_but_unstarted_images(tmp_path, monkeypatch):
     assert build.status(out)["made"] == 1
 
 
+def test_stop_cancels_submitted_but_unstarted_futures(tmp_path, monkeypatch):
+    # 2枚を投入し、1枚目だけ終わり、2枚目は着手前の Future として残す。取消が効かないと wait が戻らない
+    from concurrent.futures import Future
+
+    submitted: list[Future] = []
+
+    class FakePool:
+        def __init__(self, max_workers=None):
+            assert max_workers == 2  # workers=2 なら同時投入は2枚
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def submit(self, fn, job):
+            fut: Future = Future()
+            if not submitted:
+                fut.set_result(fn(job))  # 1枚目は完了済み
+            submitted.append(fut)  # 2枚目は未着手（PENDING）のまま
+            return fut
+
+    paths = _make_images(tmp_path / "src", 4)
+    out = tmp_path / "out"
+    monkeypatch.setattr(build, "ProcessPoolExecutor", FakePool)
+    _stop_after(monkeypatch, checks=1, out=out)
+    outcome = build.run_batch([(p, SIDE, str(out), "v") for p in paths], 2, out, lambda _e: None)
+    assert len(submitted) == 2 and submitted[1].cancelled()
+    assert outcome["stopped"] == "user"
+    assert len(outcome["results"]) == 1
+    assert outcome["remaining"] == 3
+
+
 def test_failed_file_error_still_writes_final_state_and_releases_lock(tmp_path):
     paths = _make_images(tmp_path / "src", 1)
     out = tmp_path / "out"
@@ -624,7 +658,7 @@ def test_failed_file_error_still_writes_final_state_and_releases_lock(tmp_path):
     (out / build.FAILED_FILE).mkdir()  # failed.jsonl を開けない（ディレクトリ）
     with pytest.raises(OSError):
         build.execute(paths, SIDE, out, 1, 0, lambda _e: None)
-    assert build.status(out)["state"] == "completed"  # running を残さない
+    assert build.status(out)["state"] == "error"  # 完了とも running とも記録しない
     assert not (out / build.LOCK_FILE).exists()
 
 
@@ -692,3 +726,77 @@ def test_api_rejects_non_integer_ids_without_echoing_them(tmp_path, monkeypatch,
     (event,) = [json.loads(line) for line in text.splitlines()]
     assert event["event"] == "error" and "id" not in event
     assert not out.exists()  # 拒否した run は何も始めない
+
+
+def test_non_object_state_and_control_json_do_not_break_stop_and_status(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / build.STATE_FILE).write_text("[1]", encoding="utf-8")
+    build.request_stop(out)  # 実行IDが読めなくても例外にしない
+    assert build.status(out)["state"] == "none"
+    (out / build.control_path(out, None).name).write_text("[1]", encoding="utf-8")
+    assert build.stop_requested(out, None) is None
+    (out / build.STATE_FILE).write_text('{"state": 3, "run_id": 7}', encoding="utf-8")
+    assert build.status(out)["state"] == "none"
+
+
+def test_request_stop_with_explicit_run_id_ignores_state_json(tmp_path):
+    out = tmp_path / "out"
+    build.request_stop(out, "aaa")
+    assert build.control_path(out, "aaa").exists()
+    assert not build.control_path(out, "bbb").exists()
+
+
+def test_start_event_failure_marks_error_and_releases_lock(tmp_path):
+    paths = _make_images(tmp_path / "src", 1)
+    out = tmp_path / "out"
+
+    def broken_emit(_event):
+        raise BrokenPipeError("stdout closed")
+
+    with pytest.raises(BrokenPipeError):
+        build.execute(paths, SIDE, out, 1, 0, broken_emit)
+    assert build.status(out)["state"] == "error"
+    assert not (out / build.LOCK_FILE).exists()
+
+
+def test_thread_start_failure_in_api_marks_error_and_is_not_joined(tmp_path, monkeypatch):
+    paths = _make_images(tmp_path / "src", 1)
+    listing = tmp_path / "list.txt"
+    listing.write_text(paths[0] + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(build.threading.Thread, "start", no_thread)
+    run = {"cmd": "run", "list": str(listing), "out": str(out), "side": SIDE, "id": 5}
+    # quit/EOF の時に未起動のスレッドを join して落ちない
+    events = _run_api(monkeypatch, io.StringIO(json.dumps(run) + "\n"))
+    assert events[0]["event"] == "error" and events[0]["id"] == 5
+    assert build.status(out)["state"] == "error"
+    assert not (out / build.LOCK_FILE).exists()
+
+
+def test_unreleasable_lock_is_not_reported_as_success(tmp_path, monkeypatch):
+    paths = _make_images(tmp_path / "src", 1)
+    out = tmp_path / "out"
+    monkeypatch.setattr(build, "_release_lock", lambda *_a: False)
+    code = build.execute(paths, SIDE, out, 1, 0, lambda _e: None)
+    assert code == build.EXIT_FAILED != build.EXIT_COMPLETED
+
+
+def test_release_lock_reports_unreadable_owner(tmp_path, monkeypatch):
+    lock = tmp_path / build.LOCK_FILE
+    token = build._acquire_lock(lock)
+    original = build.Path.read_text
+
+    def unreadable(self, *a, **k):
+        if self == lock:
+            raise PermissionError("denied")
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(build.Path, "read_text", unreadable)
+    assert build._release_lock(lock, token) is False
+    monkeypatch.undo()
+    assert build._release_lock(lock, token) is True and not lock.exists()

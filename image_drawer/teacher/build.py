@@ -196,16 +196,16 @@ def stop_requested(out: Path, run_id: str | None = None) -> str | None:
 
 
 # {
-#   責務: [ request_stop: 保存先の今の実行に停止を要求する（実行中のプロセスが次の投入前に見る） ]
-#   処理: [ 1: state.json から今見える実行IDを読む 2: その実行ID専用の control ファイルを原子的に公開する ]
-#   引数: [ out: 保存先 ]
+#   責務: [ request_stop: 保存先の実行に停止を要求する（実行中のプロセスが次の投入前に見る） ]
+#   処理: [ 1: 実行IDの指定が無ければ state.json から今見える実行IDを読む（文字列以外は不明として扱う） 2: その実行ID専用の control ファイルを原子的に公開する ]
+#   引数: [ out: 保存先, run_id: 停止を届ける実行ID（開始時に得たものを渡すと別の実行へ届かない。省略時は state.json の値） ]
 #   戻り値: [ なし ]
 #   副作用: [ 保存先へ control-<実行ID>.json を書く（一意な一時ファイルへ書いてから置換） ]
 # }
-def request_stop(out: Path) -> None:
+def request_stop(out: Path, run_id: str | None = None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    state = _read_json(out / STATE_FILE) or {}
-    run_id = state.get("run_id")
+    if run_id is None:
+        run_id = _state_run_id(_read_json(out / STATE_FILE))
     _write_json(control_path(out, run_id), {"command": "stop", "run_id": run_id})
 
 
@@ -248,9 +248,11 @@ def run_batch(
                 record = fut.result()
                 (failed if "error" in record else results).append(record)
                 emit({"event": "progress", "done": len(results) + len(failed), "total": len(jobs)})
-            if stopped is None:
-                stopped = stop_requested(out, run_id)
-                if stopped:
+            if stopped != "queue":
+                # 利用者の停止の待ち中に届いたキュー中断も、完了のたびに確かめて 75 を優先する
+                reason = stop_requested(out, run_id)
+                if reason and reason != stopped:
+                    stopped = reason
                     emit({"event": "stop_requested", "reason": stopped})
             if stopped:
                 for fut in list(futures):
@@ -464,16 +466,22 @@ def _acquire_lock(lock: Path) -> str:
 #   責務: [ _release_lock: 自分が作ったロックだけを消す ]
 #   処理: [ 1: ガードを取る 2: ロックの所有者IDが自分のものなら削除、違えば（回収されて別の実行のものなら）何もしない ]
 #   引数: [ lock: ロックファイルのパス, token: _acquire_lock が返した所有者ID ]
-#   戻り値: [ なし ]
+#   戻り値: [ released: ロックが無い・他の実行のものに替わっている・削除できた時はTrue。所有者を読めず外せなかった時はFalse ]
 # }
-def _release_lock(lock: Path, token: str) -> None:
+def _release_lock(lock: Path, token: str) -> bool:
     with _lock_guard(lock):
         try:
             text = lock.read_text(encoding="ascii")
+        except FileNotFoundError:
+            return True  # 既に無い
         except OSError:
-            return
+            return False  # 所有者を確かめられず、外せていない
         if text.split(":", 1)[-1].strip() == token:
-            lock.unlink(missing_ok=True)
+            try:
+                lock.unlink(missing_ok=True)
+            except OSError:
+                return False
+        return True
 
 
 # {
@@ -519,45 +527,71 @@ def _pid_alive(pid: int) -> bool:
 
 
 # {
+#   責務: [ abort_run: 描画を始められなかった実行を後始末する（状態を error にしてロックを外す） ]
+#   処理: [ 1: state.json を error にする（書けなくても続ける） 2: 自分のロックを外す（失敗しても例外にしない） ]
+#   引数: [ handle: begin_run の結果, error: 失敗の理由（型名だけを記録する） ]
+#   戻り値: [ なし ]
+#   副作用: [ state.json を書き、run.lock を消す。running を残さない ]
+# }
+def abort_run(handle: RunHandle, error: BaseException) -> None:
+    with contextlib.suppress(Exception):
+        _write_json(
+            handle.out / STATE_FILE,
+            {"state": "error", "run_id": handle.run_id, "error": type(error).__name__},
+        )
+    with contextlib.suppress(Exception):
+        _release_lock(handle.lock, handle.token)
+
+
+# {
 #   責務: [ finish_run: 受理済みの実行（begin_run の結果）を描画し、結果を保存先へ書いてロックを外す ]
 #   処理: [
-#     1: 描画する 2: failed.jsonl を書く（失敗しても最終状態は必ず書く） 3: 状態・要約を書く
-#     4: 画像を1枚も保存できず失敗だけなら 1、停止なら 3 / 75、それ以外は 0 を返す 5: 最後にロックを外す
+#     1: 開始イベントを出して描画する（ここまでの失敗は state を error にする） 2: failed.jsonl を書く（書けなければ state を error にして例外を伝える）
+#     3: 状態・要約を書く 4: 画像を1枚も保存できず失敗だけなら 1、停止なら 3 / 75、それ以外は 0 を返す
+#     5: 最後にロックを外す。外せなかった時は成功の 0 を返さず 1 にする
 #   ]
 #   引数: [ handle: begin_run の結果, emit: 進捗の受け口 ]
-#   戻り値: [ code: 0=完了、1=1枚も保存できず失敗のみ、3=利用者が停止、75=共通キューの協調中断 ]
+#   戻り値: [ code: 0=完了、1=1枚も保存できず失敗のみ・ロックを外せなかった、3=利用者が停止、75=共通キューの協調中断 ]
 #   副作用: [ 保存先の state.json・failed.jsonl を書く。running を残さない ]
+#   エラー: [ 描画・failed.jsonl の書込み・開始イベントの出力の失敗は、状態を error にして呼出元へ伝える ]
 # }
 def finish_run(handle: RunHandle, emit: Callable[[dict], None]) -> int:
-    out, run_id = handle.out, handle.run_id
     try:
-        emit({"event": "start", "images": len(handle.jobs), "version": handle.version})
-        start = time.perf_counter()
-        try:
-            outcome = run_batch(handle.jobs, handle.workers, out, emit, run_id)
-        except BaseException as exc:
-            # 描画の異常でも running のまま残さない
-            with contextlib.suppress(Exception):
-                _write_json(
-                    out / STATE_FILE,
-                    {"state": "error", "run_id": run_id, "error": type(exc).__name__},
-                )
-            raise
-        wall = time.perf_counter() - start
-        summary = build_summary(outcome, handle.side, handle.version, handle.workers, wall)
-        code = _exit_code(outcome)
-        state = {EXIT_COMPLETED: "completed", EXIT_FAILED: "failed"}.get(code, "stopped")
-        try:
-            with (out / FAILED_FILE).open("w", encoding="utf-8") as fh:
-                for r in outcome["failed"]:
-                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-        finally:
-            # failed.jsonl を書けなくても、最終状態は必ず書く
-            _write_json(out / STATE_FILE, {"state": state, "run_id": run_id, **summary})
-        emit({"event": "summary", **summary})
-        return code
-    finally:
-        _release_lock(handle.lock, handle.token)
+        code = _run_and_record(handle, emit)
+    except BaseException as exc:
+        abort_run(handle, exc)  # error を残して（既に error でも上書きは同じ内容）ロックを外す
+        raise
+    try:
+        released = _release_lock(handle.lock, handle.token)
+    except Exception:
+        released = False
+    if not released and code == EXIT_COMPLETED:
+        return EXIT_FAILED  # ロックが残った実行を成功として返さない
+    return code
+
+
+# {
+#   責務: [ _run_and_record: 描画して、失敗一覧・最終状態・要約を書く（ロックは触らない） ]
+#   引数: [ handle: begin_run の結果, emit: 進捗の受け口 ]
+#   戻り値: [ code: 終了コード ]
+#   エラー: [ 描画・開始イベント・failed.jsonl の書込みの失敗は、state を error にしてから伝える ]
+# }
+def _run_and_record(handle: RunHandle, emit: Callable[[dict], None]) -> int:
+    out, run_id = handle.out, handle.run_id
+    emit({"event": "start", "images": len(handle.jobs), "version": handle.version})
+    start = time.perf_counter()
+    outcome = run_batch(handle.jobs, handle.workers, out, emit, run_id)
+    wall = time.perf_counter() - start
+    summary = build_summary(outcome, handle.side, handle.version, handle.workers, wall)
+    code = _exit_code(outcome)
+    state = {EXIT_COMPLETED: "completed", EXIT_FAILED: "failed"}.get(code, "stopped")
+    # 失敗一覧を保存できなかった実行は完了と記録しない（例外は finish_run が error にして伝える）
+    with (out / FAILED_FILE).open("w", encoding="utf-8") as fh:
+        for r in outcome["failed"]:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    _write_json(out / STATE_FILE, {"state": state, "run_id": run_id, **summary})
+    emit({"event": "summary", **summary})
+    return code
 
 
 # {
@@ -617,10 +651,10 @@ def status(out: Path) -> dict:
         failed = 0
     state = _read_json(out / STATE_FILE) or {}
     return {
-        "state": state.get("state", "none"),
+        "state": state.get("state", "none") if isinstance(state.get("state"), str) else "none",
         "made": made,
         "failed": failed,
-        "stop_requested": _control_targets(out, state.get("run_id")),
+        "stop_requested": _control_targets(out, _state_run_id(state)),
     }
 
 
@@ -682,12 +716,12 @@ def _dispatch_api(cmd: object, req: dict, active: list[threading.Thread]) -> Non
         thread = threading.Thread(
             target=_api_run_thread, args=(handle, extra), name="teacher-api-run"
         )
-        active.append(thread)
         try:
             thread.start()
-        except BaseException:
-            _release_lock(handle.lock, handle.token)
+        except BaseException as exc:
+            abort_run(handle, exc)  # 未起動のスレッドを active に残さず、状態とロックを片付ける
             raise
+        active.append(thread)
     elif cmd == "status":
         _emit_line({"event": "status", **status(Path(req["out"]))})
     elif cmd == "stop":
@@ -871,15 +905,26 @@ def _is_cache_name(stem: str) -> bool:
 
 
 # {
-#   責務: [ _read_json: JSONファイルを読む。無い・壊れている場合は None を返す ]
+#   責務: [ _read_json: JSONファイルを読む。無い・壊れている・オブジェクトでない場合は None を返す ]
 #   引数: [ path: 対象のファイル ]
-#   戻り値: [ data: 読めた辞書、またはNone ]
+#   戻り値: [ data: 読めた辞書、またはNone（配列・数値などは扱わない） ]
 # }
 def _read_json(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return None
+    return data if isinstance(data, dict) else None
+
+
+# {
+#   責務: [ _state_run_id: 状態の辞書から実行IDを取り出す。文字列でなければ不明（None）にする ]
+#   引数: [ state: state.json の内容（読めなければNone） ]
+#   戻り値: [ run_id: 文字列の実行ID、またはNone ]
+# }
+def _state_run_id(state: dict | None) -> str | None:
+    run_id = (state or {}).get("run_id")
+    return run_id if isinstance(run_id, str) and run_id else None
 
 
 # {

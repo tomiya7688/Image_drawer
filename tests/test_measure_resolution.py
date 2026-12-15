@@ -89,3 +89,74 @@ def test_skipped_reasons_do_not_contain_private_paths(tmp_path, monkeypatch):
     text = out.read_text(encoding="utf-8")
     assert str(tmp_path) not in text and "private_dir_name" not in text and "broken" not in text
     assert measure_resolution.json.loads(text)["skipped"]["count"] == 1
+
+
+# {"責務": "有効な画像が--nに足りない時に、エラー終了して報告を作らないことを確かめる", "処理": ["壊れた画像と正常な画像を1枚ずつ置き --n 2 で実行する"], "引数": [], "戻り値": []}
+def test_main_fails_without_report_when_valid_images_are_fewer_than_n(tmp_path, capsys):
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "broken.png").write_bytes(b"not an image")
+    pixels = np.random.default_rng(0).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(images / "ok.png")
+    out = tmp_path / "out.json"
+    argv = [
+        "--images",
+        str(images),
+        "--out",
+        str(out),
+        "--n",
+        "2",
+        "--side",
+        "64",
+        "--factors",
+        "2",
+    ]
+    with pytest.raises(SystemExit) as raised:
+        measure_resolution.main(argv)
+    assert raised.value.code != 0
+    assert "読める画像が足りません" in capsys.readouterr().err
+    assert not out.exists()
+
+
+# {"責務": "除外理由を固定コードで区別し、画素数超過を除外へ含めることを確かめる", "処理": ["GIF・壊れた画像・画素数超過を与えて理由コードを照合する"], "引数": [], "戻り値": []}
+def test_skip_reasons_are_distinguished_and_pixel_bomb_is_skipped(tmp_path, monkeypatch):
+    images = tmp_path / "private_images"
+    images.mkdir()
+    frames = [Image.new("RGB", (8, 8), (i * 80, 0, 0)) for i in range(2)]
+    frames[0].save(images / "anim.gif", save_all=True, append_images=frames[1:])
+    (images / "broken.png").write_bytes(b"not an image")
+    Image.new("RGB", (8, 8)).save(images / "huge.png")
+    pixels = np.random.default_rng(0).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(images / "ok.png")
+    real = measure_resolution.load_normalized
+
+    def fake(path):
+        if path.name == "huge.png":
+            raise Image.DecompressionBombError("too many pixels")  # 本物の巨大画像を作らない
+        return real(path)
+
+    monkeypatch.setattr(measure_resolution, "load_normalized", fake)
+    monkeypatch.setattr(measure_resolution.random.Random, "shuffle", lambda self, items: None)
+    out = tmp_path / "out.json"
+    argv = [
+        "--images",
+        str(images),
+        "--out",
+        str(out),
+        "--n",
+        "1",
+        "--side",
+        "64",
+        "--factors",
+        "2",
+    ]
+    assert measure_resolution.main(argv) == 0
+    text = out.read_text(encoding="utf-8")
+    skipped = measure_resolution.json.loads(text)["skipped"]
+    # 並びは anim, broken, huge, ok の順なので、ok の前の3枚が除外される
+    assert skipped["reasons"] == {
+        "animated_or_multiframe": 1,
+        "unreadable": 1,
+        "pixels_exceeded": 1,
+    }
+    assert "private_images" not in text and "anim.gif" not in text and "huge" not in text

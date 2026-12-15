@@ -89,6 +89,23 @@ def shrunk_mae(large: NDArray[np.uint8], base: NDArray[np.uint8]) -> float:
 
 
 # {
+#   責務: [ skip_reason: 読めなかった画像の除外理由を、パスを含まない固定の理由コードにする ]
+#   処理: [ 1: Pillowの画素数超過の例外なら pixels_exceeded 2: load_normalized の画素数超過・アニメーションの文言で分ける 3: それ以外は unreadable ]
+#   引数: [ error: load_normalized が投げた例外、または Image.DecompressionBombError ]
+#   戻り値: [ code: animated_or_multiframe / pixels_exceeded / unreadable ]
+# }
+def skip_reason(error: BaseException) -> str:
+    if isinstance(error, Image.DecompressionBombError):
+        return "pixels_exceeded"
+    message = str(error)
+    if "max_pixels" in message:
+        return "pixels_exceeded"
+    if "animated" in message:
+        return "animated_or_multiframe"
+    return "unreadable"
+
+
+# {
 #   責務: [ main: 実画像を抽出して、倍率と太さの規則ごとの差を測る ]
 #   処理: [ 1: 引数、描画できる大きさ、画像数を検査する 2: 画像を読み、読めないもの（ValueError）は除外して理由を数える 3: 有効な画像ごとに教師の描き順を作り、倍率と規則ごとに再生して差を集計する ]
 #   エラー: [ 再生でActionが拒否された場合と、等倍の再生が一致しない場合はRuntimeError。有効画像が--n枚に届かない場合はargparseの終了 ]
@@ -130,10 +147,9 @@ def main(argv: list[str] | None = None) -> int:
             break
         try:
             source = load_normalized(path)
-        except ValueError as error:
-            # ファイル名・絶対パスは含めず、例外の型名だけを数える（私的なパスを報告へ出さないため）
-            cause = error.__cause__
-            reason = type(error).__name__ + (f"<-{type(cause).__name__}" if cause else "")
+        except (ValueError, Image.DecompressionBombError) as error:
+            # ファイル名・絶対パスは含めず、固定の理由コードだけを数える（私的なパスを報告へ出さないため）
+            reason = skip_reason(error)
             skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
             continue
         valid += 1

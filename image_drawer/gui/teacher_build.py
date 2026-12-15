@@ -15,14 +15,15 @@ from image_drawer.teacher import build
 
 # {
 #   責務: [ TeacherBuildModel: 描画の開始・停止・状態の読み取りを、GUIから独立して行う ]
-#   処理: [ 1: 開始は受理（ロックと実行IDの確定）を同期で行い、描画は別スレッドで行う 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は開始時の保存先へ書く ]
-#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone） ]
+#   処理: [ 1: 開始は受理（ロックと実行IDの確定）を同期で行い、描画は別スレッドで行う 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は開始時の保存先と実行IDへ書く ]
+#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, run_id: 開始した実行のID（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone） ]
 # }
 class TeacherBuildModel:
     def __init__(self) -> None:
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.thread: threading.Thread | None = None
         self.run_out: Path | None = None
+        self.run_id: str | None = None
         self.last_error: str | None = None
 
     # {
@@ -36,10 +37,10 @@ class TeacherBuildModel:
     #   責務: [ start: 描画を開始する。実行中なら何もしない ]
     #   処理: [
     #     1: 実行中かを確かめる 2: 画像一覧を読む 3: begin_run で排他ロックと実行IDを同期で確定し、開始時の保存先を覚える
-    #     4: finish_run を別スレッドで呼び、結果をキューへ積む
+    #     4: finish_run を別スレッドで呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す
     #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
-    #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない時はFalse（理由は last_error。実行中なら None） ]
+    #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない・スレッドを起動できない時はFalse（理由は last_error。実行中なら None） ]
     #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く ]
     #   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている ]
     # }
@@ -70,9 +71,17 @@ class TeacherBuildModel:
             except Exception as exc:  # 画面を落とさず、理由を表示へ渡す
                 self.events.put({"event": "error", "message": f"{type(exc).__name__}: {exc}"})
 
+        thread = threading.Thread(target=work, name="teacher-build", daemon=True)
+        try:
+            thread.start()
+        except Exception as exc:  # 起動に失敗した受理済みの実行を running のまま残さない
+            build.abort_run(handle, exc)
+            self.last_error = f"描画を開始できません: {type(exc).__name__}: {exc}"
+            self.events.put({"event": "error", "message": self.last_error})
+            return False
+        self.thread = thread
         self.run_out = out
-        self.thread = threading.Thread(target=work, name="teacher-build", daemon=True)
-        self.thread.start()
+        self.run_id = handle.run_id
         return True
 
     # {
@@ -86,16 +95,17 @@ class TeacherBuildModel:
         return fallback
 
     # {
-    #   責務: [ stop: 描画に停止を要求する（保存済みは残る）。実行中なら開始時の保存先へ書く ]
+    #   責務: [ stop: 描画に停止を要求する（保存済みは残る）。実行中なら開始時の保存先と実行IDへ書く ]
     #   引数: [ out: 実行中でない時の保存先 ]
     #   戻り値: [ なし ]
-    #   副作用: [ 保存先へ control-<実行ID>.json を書く ]
+    #   副作用: [ 保存先へ control-<実行ID>.json を書く（実行中は開始時に得た実行IDに固定し、state.json を読み直さない） ]
     # }
     def stop(self, out: Path | None = None) -> None:
         target = self.target_out(out)
         if target is None:
             raise ValueError("保存先がありません")
-        build.request_stop(target)
+        run_id = self.run_id if self.running() and self.run_out is not None else None
+        build.request_stop(target, run_id)
 
     # {
     #   責務: [ status: 保存先の状態（件数・停止要求・実行の状態）を返す ]
