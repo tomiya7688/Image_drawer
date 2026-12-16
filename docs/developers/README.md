@@ -30,6 +30,7 @@
 ## コードレビューから入る
 
 - [ソースコードガイド](source_code_guide.md)
+- [導入前の環境確認（preflight）](design_preflight.md)：学習・描画の前に、部品・GPU・モデル・画像フォルダを1コマンドで確かめる設計（F40）。
 - [作業単位の進め方](design_unit_of_work.md)：1回の作業（選定・設計・実装・評価・PR）を目安5000行で回す手順と、`scripts/unit_gate.py`の確認。
 - [入口文書の分割手順](doc_split_procedure.md)：AGENTS.md などが上限を超えた時に、情報を消さずに子文書へ移す手順。
 - [品質と導線の見直し](design_quality_review.md)：現状の手抜き箇所、学習・推論ユーザーの導線、直す順序（最新）。
