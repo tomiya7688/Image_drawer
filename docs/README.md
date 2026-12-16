@@ -46,6 +46,12 @@ Image Drawerを実装・拡張・レビューする人向けです。
 - source code guide
 - 開発時の言語方針
 
+機能設計書の目次です。
+
+| 機能 | 機能設計書 | 内容 |
+| --- | --- | --- |
+| 教師データの一括生成 | [design_teacher_dataset_build.md](developers/design_teacher_dataset_build.md) | 停止・再開・JSON API・GUIタブ・CLIの仕組み |
+
 ## Kadoka向け
 
 [docs/kadoka/](kadoka/)

@@ -24,3 +24,4 @@
 | 2026-12-05 | OpenCLIP評価のGPU実行 | [得点集合](../developers/score_sets.md) | fp32を既定にする。CPUと一致し、fp16は利点が無い | [記録](2026-12-05-openclip-gpu.md) |
 | 2026-12-04 | 報酬の採点器の検定 | [報酬の設計](../developers/design_reward.md) | P4はWD taggerを64pxで採用。SigLIP2は評価の審査員 | [記録](2026-12-04-reward-validation.md) |
 | 2026-12-04 | S-0 解像度を上げた再生 | [規模の引き上げ](../developers/design_scale_up.md) | 太さの段階表を比例させれば合格 | [記録](2026-12-04-s0-resolution.md) |
+| 2026-12-07 | 学習用画像フォルダの棚卸し | [学習データ](../../data/README.md) | 34,703件のうち採用候補は24,173枚。重複名10,492・gif36・txtを除く | [記録](2026-12-07-traindata-survey.md) |
