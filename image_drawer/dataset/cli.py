@@ -43,7 +43,7 @@ def _load_extractor_settings(registry, path: str) -> list[str]:
 
 # {
 #   責務: [
-#     main: サブコマンド(register、extractors、show)を実行する
+#     main: サブコマンド(register、extractors、show)を実行する。先頭がteacherなら上位の入口へ委譲する
 #   ]
 #   引数: [
 #     argv: コマンドライン引数
@@ -53,6 +53,12 @@ def _load_extractor_settings(registry, path: str) -> list[str]:
 #   ]
 # }
 def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["teacher"]:
+        # 教師描画は上位の入口 dataset_entry へ実行時に渡す。静的 import にしないので dataset は teacher に依存しない。
+        from importlib import import_module
+
+        return import_module("image_drawer.dataset_entry").main(args)
     parser = argparse.ArgumentParser(prog="image-drawer-dataset")
     commands = parser.add_subparsers(dest="command", required=True)
     register = commands.add_parser("register", help="画像のディレクトリをDatasetに登録する")
@@ -149,3 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     print(report.to_json())
     return 1 if report.errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
