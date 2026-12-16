@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 NORMALIZATION_VERSION = "normalize-v1"
-EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+EXTENSIONS = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif"}
+)
+HEIF_EXTENSIONS = frozenset({".heic", ".heif"})
 MAX_PIXELS = 40_000_000
 MAX_FILE_BYTES = 256 * 1024 * 1024
 NEAR_DUPLICATE_DISTANCE = 4
@@ -47,6 +50,32 @@ def hash_file(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
 
 # {
 #   責務: [
+#     _register_heif: HEIC/HEIFを開けるようにpillow-heifの読込を登録する(1回だけ)
+#   ]
+#   処理: [
+#     1: 登録済みなら何もしない 2: pillow-heifを読み込んで登録する
+#   ]
+#   戻り値: [
+#     []
+#   ]
+#   エラー: [
+#     ValueError: pillow-heifが入っていない(pip install "pillow-heif" が必要)
+#   ]
+# }
+def _register_heif() -> None:
+    from PIL import Image
+
+    if ".heic" in Image.registered_extensions():
+        return
+    try:
+        import pillow_heif
+    except ImportError as exc:
+        raise ValueError("HEIC/HEIF requires pillow-heif (pip install pillow-heif)") from exc
+    pillow_heif.register_heif_opener()
+
+
+# {
+#   責務: [
 #     load_normalized: 静止画像を開き、向きと色空間を統一したRGB画像にする
 #   ]
 #   処理: [
@@ -69,6 +98,8 @@ def hash_file(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
 def load_normalized(path: Path, max_pixels: int = MAX_PIXELS) -> Any:
     from PIL import Image, ImageOps, UnidentifiedImageError
 
+    if path.suffix.lower() in HEIF_EXTENSIONS:
+        _register_heif()
     try:
         with Image.open(path) as source:
             width, height = source.size

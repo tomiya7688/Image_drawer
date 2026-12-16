@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -370,7 +371,26 @@ class DatasetView(ttk.Frame):
 
 
 # {
-#   責務: [ build_main_window: ウィンドウとタブ（Replay・生成・Dataset）を組み立て、Replay画面を返す ]
+#   責務: [ _teacher_tab_frame: 教師描画タブを作る。依存(numpy等)が無い時はNoneを返し、理由をログに出す ]
+#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ画面を作る ]
+#   引数: [ tabs: タブを置くNotebook ]
+#   戻り値: [ frame: 教師描画タブの枠。無効ならNone ]
+#   副作用: [ 無効時はログへ警告を書く ]
+# }
+def _teacher_tab_frame(tabs: ttk.Notebook) -> ttk.Frame | None:
+    try:
+        from image_drawer.gui.teacher_build import TeacherBuildModel, TeacherBuildView
+    except ImportError as error:
+        logging.getLogger(__name__).warning("教師描画タブを無効にしました: %s", error)
+        return None
+    return TeacherBuildView(tabs, TeacherBuildModel()).frame
+
+
+# {
+#   責務: [ build_main_window: ウィンドウとタブ（Replay・生成・Dataset・教師描画）を組み立て、Replay画面を返す ]
+#   処理: [ 1: Replayを必ず置く 2: 生成とDatasetを置く 3: 教師描画は依存が揃う時だけ置く ]
+#   引数: [ root: ウィンドウ, policies: 生成に使う方策の登録（省略時は既定） ]
+#   戻り値: [ replay: Replay画面 ]
 # }
 def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> ReplayView:
     root.title("Image Drawer")
@@ -381,6 +401,9 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
     registry = policies if policies is not None else default_policies([], None)
     tabs.add(GenerationView(tabs, GenerationController(registry), replay), text="生成")
     tabs.add(DatasetView(tabs, DatasetPanelModel()), text="Dataset")
+    teacher = _teacher_tab_frame(tabs)
+    if teacher is not None:
+        tabs.add(teacher, text="教師描画")
     return replay
 
 

@@ -15,6 +15,7 @@
 
 | 実施日 | 検証名 | 対象の設計書 | 結論 | 記録 |
 | --- | --- | --- | --- | --- |
+| 2026-12-06 | 教師データの並列生成（128px） | [規模の引き上げ](../developers/design_scale_up.md) | 1枚約50秒。3プロセスで5枚136.9秒。保存済みは6枚1.6秒で読める。1,000枚は約7.6時間の見込み（6枚からの外挿） | [記録](2026-12-06-teacher-dataset-parallel.md) |
 | 2026-12-06 | ワイルドカード由来の学習用文章 | [練習による上達](../developers/design_practice_learning.md) | 2,000件で語句の45%がタグに解決。異なるタグ集合1,738件 | [記録](2026-12-06-wildcard-prompts.md) |
 | 2026-12-06 | 合成の再利用（S-1a） | [規模の引き上げ](../developers/design_scale_up.md) | 合成の区分が約86〜88%減り、1反復は約0.84〜0.87倍。出力は一致。S-1の目標は未達 | [記録](2026-12-06-s1a-composite-cache.md) |
 | 2026-12-06 | 再生の検査の複数プロセス化 | [規模の引き上げ](../developers/design_scale_up.md) | 8プロセスで直列の約2.3分の1。並行化だけでは目標に届かない見込み | [記録](2026-12-06-s1-replay-parallel.md) |
@@ -23,3 +24,4 @@
 | 2026-12-05 | OpenCLIP評価のGPU実行 | [得点集合](../developers/score_sets.md) | fp32を既定にする。CPUと一致し、fp16は利点が無い | [記録](2026-12-05-openclip-gpu.md) |
 | 2026-12-04 | 報酬の採点器の検定 | [報酬の設計](../developers/design_reward.md) | P4はWD taggerを64pxで採用。SigLIP2は評価の審査員 | [記録](2026-12-04-reward-validation.md) |
 | 2026-12-04 | S-0 解像度を上げた再生 | [規模の引き上げ](../developers/design_scale_up.md) | 太さの段階表を比例させれば合格 | [記録](2026-12-04-s0-resolution.md) |
+| 2026-12-07 | 学習用画像フォルダの棚卸し | [学習データ](../../data/README.md) | 34,703件のうち採用候補は24,173枚。重複名10,492・gif36・txtを除く | [記録](2026-12-07-traindata-survey.md) |
