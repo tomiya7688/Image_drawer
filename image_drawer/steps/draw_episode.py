@@ -68,9 +68,16 @@ class DrawEpisodeStep(Step):
         capabilities=frozenset({"draws", "writes_files"}),
     )
 
-    def __init__(self, policies: PolicyRegistry, output_dir: str | Path) -> None:
+    # {
+    #   責務: [ __init__: 方針の登録簿と保存先を受け取る。AI生成の印の既定は付けない ]
+    #   引数: [ policies: Policyの登録簿, output_dir: 保存先, ai_mark: image.pngにAI生成の印を入れるか（既定は入れない） ]
+    # }
+    def __init__(
+        self, policies: PolicyRegistry, output_dir: str | Path, *, ai_mark: bool = False
+    ) -> None:
         self.policies = policies
         self.output_dir = Path(output_dir)
+        self.ai_mark = ai_mark
 
     def run(self, inputs: list[Artifact], params: dict[str, Any], context: StepContext):
         prompt = inputs[0].metadata.get("value")
@@ -85,7 +92,7 @@ class DrawEpisodeStep(Step):
             params["height"],
         )
         outcome = generate_episode(request, self.policies)
-        written = write_outcome(outcome, _step_dir(self.output_dir, context))
+        written = write_outcome(outcome, _step_dir(self.output_dir, context), ai_mark=self.ai_mark)
         if written.draft_path is not None:
             raise DrawIncomplete(outcome.reason, str(written.draft_path.resolve()))
         policy = outcome.policy
@@ -132,8 +139,13 @@ class ReplayEpisodeStep(Step):
         capabilities=frozenset({"writes_files"}),
     )
 
-    def __init__(self, output_dir: str | Path) -> None:
+    # {
+    #   責務: [ __init__: 保存先と、AI生成の印を入れるかの設定を受け取る ]
+    #   引数: [ output_dir: 保存先, ai_mark: image.pngにAI生成の印を入れるか（既定は入れない） ]
+    # }
+    def __init__(self, output_dir: str | Path, *, ai_mark: bool = False) -> None:
         self.output_dir = Path(output_dir)
+        self.ai_mark = ai_mark
 
     def run(self, inputs: list[Artifact], params: dict[str, Any], context: StepContext):
         source = inputs[0]
@@ -147,7 +159,9 @@ class ReplayEpisodeStep(Step):
             )
         except ReplayMismatchError as error:
             raise ValueError(f"Replay不一致: {error}") from error
-        png = encode_png_rgba(output.image.width, output.image.height, output.image.rgba)
+        png = encode_png_rgba(
+            output.image.width, output.image.height, output.image.rgba, ai_mark=self.ai_mark
+        )
         target = _step_dir(self.output_dir, context)
         target.mkdir(parents=True, exist_ok=True)
         write_atomic(target / "image.png", png)
@@ -169,7 +183,11 @@ class ReplayEpisodeStep(Step):
 #   エラー: [ ValueError: 同じ(step_type, backend)が登録済み ]
 # }
 def register_drawing_steps(
-    registry: StepRegistry, *, policies: PolicyRegistry, output_dir: str | Path
+    registry: StepRegistry,
+    *,
+    policies: PolicyRegistry,
+    output_dir: str | Path,
+    ai_mark: bool = False,
 ) -> None:
-    registry.register(DrawEpisodeStep(policies, output_dir), default=True)
-    registry.register(ReplayEpisodeStep(output_dir), default=True)
+    registry.register(DrawEpisodeStep(policies, output_dir, ai_mark=ai_mark), default=True)
+    registry.register(ReplayEpisodeStep(output_dir, ai_mark=ai_mark), default=True)
