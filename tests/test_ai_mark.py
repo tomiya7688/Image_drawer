@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import struct
 import zlib
+from pathlib import Path
 
+from inference_helpers import SIDE, scripted_registry
+
+from image_drawer.dsl import parse_workflow
+from image_drawer.inference import DrawRequest
+from image_drawer.inference.artifacts import write_outcome
+from image_drawer.inference.cli import main
 from image_drawer.inference.png import (
     AI_MARK_TEXT,
     SIGNATURE,
     decode_png_rgba,
     encode_png_rgba,
 )
+from image_drawer.inference.session import generate_episode
+from image_drawer.runtime import WorkflowRuntime
+from image_drawer.steps import create_mock_registry, register_drawing_steps
 
 WIDTH, HEIGHT = 7, 5
 RGBA = bytes(
@@ -103,3 +114,97 @@ def test_mark_does_not_change_pixel_data() -> None:
     assert idat_raw(encode_png_rgba(WIDTH, HEIGHT, RGBA)) == idat_raw(
         encode_png_rgba(WIDTH, HEIGHT, RGBA, ai_mark=True)
     )
+
+
+# {
+#   責務: [ _has_mark: PNGにtEXtチャンク（AI生成の印）があるかを返す ]
+#   引数: [ data: PNGのバイト列 ]
+#   戻り値: [ bool: tEXtチャンクがあればTrue ]
+# }
+def _has_mark(data: bytes) -> bool:
+    return any(kind == b"tEXt" for kind, _ in _read_chunks(data))
+
+
+# {
+#   責務: [ test_write_outcome_default_has_no_mark: write_outcomeの既定ではimage.pngに印を入れないことを確かめる ]
+#   引数: [ ]
+#   戻り値: [ None ]
+# }
+def test_write_outcome_default_has_no_mark(tmp_path: Path) -> None:
+    outcome = generate_episode(
+        DrawRequest("猫", "scripted", 1000, 0, SIDE, SIDE), scripted_registry()
+    )
+    written = write_outcome(outcome, tmp_path / "default")
+    assert not _has_mark(written.image_path.read_bytes())
+
+
+# {
+#   責務: [ test_write_outcome_with_ai_mark_writes_description: ai_mark=Trueのときだけimage.pngに印が入ることを確かめる ]
+#   引数: [ ]
+#   戻り値: [ None ]
+# }
+def test_write_outcome_with_ai_mark_writes_description(tmp_path: Path) -> None:
+    outcome = generate_episode(
+        DrawRequest("猫", "scripted", 1000, 0, SIDE, SIDE), scripted_registry()
+    )
+    written = write_outcome(outcome, tmp_path / "marked", ai_mark=True)
+    data = written.image_path.read_bytes()
+    assert _has_mark(data)
+    assert decode_png_rgba(data)[2] == outcome.image.rgba
+
+
+# {
+#   責務: [ test_cli_default_has_no_mark_and_ai_mark_flag_turns_it_on: CLIの既定は印なし、--ai-markを付けた時だけ印が入ることを確かめる ]
+#   引数: [ ]
+#   戻り値: [ None ]
+# }
+def test_cli_default_has_no_mark_and_ai_mark_flag_turns_it_on(tmp_path: Path, capsys) -> None:
+    base = ["--prompt", "猫", "--policy", "scripted"]
+    assert main([*base, "--out-dir", str(tmp_path / "plain")], policies=scripted_registry()) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert not _has_mark(Path(plain["image_path"]).read_bytes())
+
+    assert (
+        main(
+            [*base, "--out-dir", str(tmp_path / "marked"), "--ai-mark"],
+            policies=scripted_registry(),
+        )
+        == 0
+    )
+    marked = json.loads(capsys.readouterr().out)
+    marked_bytes = Path(marked["image_path"]).read_bytes()
+    assert _has_mark(marked_bytes)
+    assert plain["image_rgba_sha256"] == marked["image_rgba_sha256"]
+
+    code = main(
+        ["--replay", marked["episode_path"], "--out-dir", str(tmp_path / "replay"), "--ai-mark"],
+        policies=scripted_registry(),
+    )
+    assert code == 0
+    assert _has_mark((tmp_path / "replay" / "image.png").read_bytes())
+    capsys.readouterr()
+
+
+# {
+#   責務: [ test_draw_step_ai_mark_is_off_by_default_and_opt_in: DRAW_EPISODE Stepの印は既定で付かず、ai_mark=Trueでだけ付くことを確かめる ]
+#   引数: [ ]
+#   戻り値: [ None ]
+# }
+def test_draw_step_ai_mark_is_off_by_default_and_opt_in(tmp_path: Path) -> None:
+    source = (
+        "INPUT prompt: Text\n"
+        'episode = DRAW_EPISODE(prompt, policy="scripted", max_actions=1000, seed=7, width=16, height=16)\n'
+        "OUTPUT episode\n"
+    )
+    for flag in (False, True):
+        registry = create_mock_registry()
+        out = tmp_path / f"step_{flag}"
+        register_drawing_steps(registry, policies=scripted_registry(), output_dir=out, ai_mark=flag)
+        workflow = parse_workflow(source, registry)
+        result = WorkflowRuntime(registry).execute(
+            workflow, external_inputs={"prompt": "猫"}, run_id="run-1"
+        )
+        assert result is not None
+        images = list(out.rglob("image.png"))
+        assert len(images) == 1
+        assert _has_mark(images[0].read_bytes()) is flag
