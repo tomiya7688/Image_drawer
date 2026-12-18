@@ -139,7 +139,9 @@ def write_outcome(
     main_bytes = (
         dumps_episode(outcome.episode).encode("utf-8") if complete else draft_bytes(outcome)
     )
-    png = encode_png_rgba(outcome.image.width, outcome.image.height, outcome.image.rgba)
+    png = encode_png_rgba(
+        outcome.image.width, outcome.image.height, outcome.image.rgba, ai_mark=True
+    )
     attempts = attempts_bytes(outcome.attempts)
     if overwrite:
         (out_dir / (DRAFT_FILE if complete else EPISODE_FILE)).unlink(missing_ok=True)

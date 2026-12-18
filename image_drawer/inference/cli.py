@@ -175,12 +175,12 @@ def _replay(args: argparse.Namespace) -> int:
         if (width, height, expected) != (image.width, image.height, image.rgba):
             raise ReplayMismatchError("再生画素が--expect-imageと一致しません")
     prepare_out_dir(out_dir, args.overwrite)
-    png = encode_png_rgba(output.image.width, output.image.height, output.image.rgba)
+    png = encode_png_rgba(output.image.width, output.image.height, output.image.rgba, ai_mark=True)
     write_atomic(out_dir / IMAGE_FILE, png)
     frames = []
     for stage_id, frame in output.stage_frames.items():
         path = out_dir / f"frame_{stage_id}.png"
-        write_atomic(path, encode_png_rgba(frame.width, frame.height, frame.rgba))
+        write_atomic(path, encode_png_rgba(frame.width, frame.height, frame.rgba, ai_mark=True))
         frames.append(str(path))
     _emit(
         sys.stdout,

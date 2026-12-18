@@ -147,7 +147,9 @@ class ReplayEpisodeStep(Step):
             )
         except ReplayMismatchError as error:
             raise ValueError(f"Replay不一致: {error}") from error
-        png = encode_png_rgba(output.image.width, output.image.height, output.image.rgba)
+        png = encode_png_rgba(
+            output.image.width, output.image.height, output.image.rgba, ai_mark=True
+        )
         target = _step_dir(self.output_dir, context)
         target.mkdir(parents=True, exist_ok=True)
         write_atomic(target / "image.png", png)
