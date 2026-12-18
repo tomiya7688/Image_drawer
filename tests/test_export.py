@@ -184,6 +184,46 @@ def test_skips_symlinked_output_folder(tmp_path: Path) -> None:
 
 
 # {
+#   責務: [ test_skips_output_under_symlinked_parent: 出力先の上位フォルダがリンクならば書き出しを拒否することを確かめる ]
+#   処理: [ 1: 実フォルダへのリンクを作る 2: リンクの下の未作成の階層を出力先にして書き出しを試す 3: 例外になり、リンク先に何も増えないことを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_skips_output_under_symlinked_parent(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    real = tmp_path / "real_parent"
+    link = tmp_path / "link_parent"
+    _write(src / "a.png", b"x")
+    real.mkdir()
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("この環境ではシンボリックリンクを作れません（Windowsは開発者モードが必要）")
+
+    with pytest.raises(ValueError):
+        export_outputs(src, link / "nested" / "out")
+
+    assert list(real.iterdir()) == []
+
+
+# {
+#   責務: [ test_nested_output_without_links_writes: リンクが無い多段の出力先へ正しく書けることを確かめる ]
+#   処理: [ 1: 存在しない多段の階層を出力先にして書き出す 2: 画像とマニフェストが出力先にできることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_nested_output_without_links_writes(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    out = tmp_path / "a" / "b" / "out"
+    _write(src / "a.png", b"x")
+
+    export_outputs(src, out)
+
+    assert (out / "a.png").read_bytes() == b"x"
+    assert (out / "manifest.json").is_file()
+
+
+# {
 #   責務: [ test_settings_contain_no_secret_keys: 設定JSONから秘密らしいキーが消えることを確かめる ]
 #   処理: [ 1: 深い階層と一覧の中に秘密のキーを混ぜた設定を書き出す 2: 出力されたJSONを読み、秘密のキー名が無いことと、通常の設定が残ることを確かめる ]
 #   引数: [ tmp_path: 一時フォルダ ]

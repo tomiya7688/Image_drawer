@@ -212,16 +212,37 @@ def _write_json_exclusive(dst: Path, data: Any) -> dict[str, Any]:
 
 
 # {
+#   責務: [ _is_link_or_junction: 与えたフォルダが既存のシンボリックリンクまたはジャンクションかを判定する ]
+#   処理: [ 1: 実体が無ければ偽にする 2: シンボリックリンクか確かめる 3: Windowsのジャンクションを確かめる（Python 3.12以降のみ判定できる） ]
+#   引数: [ folder: 調べるパス ]
+#   戻り値: [ 真ならリンクまたはジャンクション、偽ならそれ以外 ]
+#   副作用: [ なし ]
+#   エラー: [ なし ]
+#   補足: [ Python 3.11ではジャンクションを判定できないため、os.path.islink の結果だけを使う ]
+# }
+def _is_link_or_junction(folder: Path) -> bool:
+    if not os.path.lexists(folder):
+        return False
+    if folder.is_symlink() or os.path.islink(folder):
+        return True
+    # is_junction は 3.12 以降にだけある
+    is_junction = getattr(folder, "is_junction", None)
+    return bool(is_junction is not None and is_junction())
+
+
+# {
 #   責務: [ _check_target: 出力先の状態を確かめ、書かない名前が既にあれば拒否する ]
-#   処理: [ 1: 出力先がシンボリックリンクなら拒否する 2: 出力先が無ければ作る 3: 作る予定の名前が既にあれば何も書かずに失敗させる ]
+#   処理: [ 1: 出力先と、その上位の既存フォルダ（ドライブの根まで）がシンボリックリンクかジャンクションなら拒否する 2: 出力先がファイルなら拒否する 3: 出力先が無ければ作る 4: 作る予定の名前が既にあれば何も書かずに失敗させる ]
 #   引数: [ out: 出力先フォルダ, names: 作る予定のファイル名の一覧 ]
 #   戻り値: [ なし ]
 #   副作用: [ 出力先フォルダを作ることがある ]
-#   エラー: [ 出力先がリンク、またはファイルの場合は例外。同名ファイルがあれば FileExistsError ]
+#   エラー: [ 出力先または上位の既存フォルダがリンク、または出力先がファイルの場合は ValueError。同名ファイルがあれば FileExistsError ]
 # }
 def _check_target(out: Path, names: Iterable[str]) -> None:
-    if out.is_symlink():
-        raise ValueError(f"出力先がシンボリックリンクのため書き出しません: {out}")
+    # 上位のリンクを通して別の場所へ書かないよう、出力先から根まで既存のものを確かめる
+    for folder in (out, *out.parents):
+        if _is_link_or_junction(folder):
+            raise ValueError(f"出力先の経路にリンクがあるため書き出しません: {folder}")
     if out.exists() and not out.is_dir():
         raise ValueError(f"出力先がフォルダではありません: {out}")
     out.mkdir(parents=True, exist_ok=True)
