@@ -6,9 +6,10 @@ GUIには依存しない。既存ファイルは上書きせず、シンボリ�
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 # 書き出す画像の拡張子（小文字で比べる）
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
@@ -20,6 +21,15 @@ SETTINGS_NAME = "settings.json"
 MANIFEST_NAME = "manifest.json"
 # ハッシュ計算と複写の1回で読む大きさ（バイト）
 CHUNK_SIZE = 1024 * 1024
+
+
+# {
+#   責務: [ SourceSkipped: 元画像を安全に読めないため書き出さないことを知らせる例外 ]
+#   フィールド: [ なし。メッセージに飛ばした理由を入れる ]
+#   補足: [ export_outputs の中で捕まえ、マニフェストの skipped に理由を記録する ]
+# }
+class SourceSkipped(Exception):
+    pass
 
 
 # {
@@ -94,16 +104,86 @@ def _list_images(src: Path, names: set[str] | None) -> list[Path]:
 
 
 # {
-#   責務: [ _copy_exclusive: 1つのファイルを上書きせずに複写し、複写先の SHA-256 とサイズを返す ]
-#   処理: [ 1: 複写先を排他的作成（xb）で開く 2: 読んだ分を書きながらハッシュに足す 3: 書き終えたらサイズを数える ]
-#   引数: [ src: 元ファイル, dst: 複写先（存在しないこと） ]
+#   責務: [ _split_case_collisions: 大文字小文字だけが違う同名の画像を、先に並んだ1件だけ残して分ける ]
+#   処理: [ 1: 名前を casefold した鍵で既出を覚える 2: 既出と衝突した後の1件は残さず理由を記録する 3: 残りを順番どおりに返す ]
+#   引数: [ images: 書き出す候補のパス一覧（名前順） ]
+#   戻り値: [ kept: 書き出す候補の一覧, skipped: name と reason を持つ辞書の一覧 ]
+#   補足: [ Windows は大文字小文字を区別せず同じファイルとして扱うため、どの環境でも衝突として扱い、上書きや途中失敗を防ぐ ]
+# }
+def _split_case_collisions(images: list[Path]) -> tuple[list[Path], list[dict[str, str]]]:
+    first_by_key: dict[str, str] = {}
+    kept: list[Path] = []
+    skipped: list[dict[str, str]] = []
+    for image in images:
+        key = image.name.casefold()
+        if key in first_by_key:
+            skipped.append(
+                {
+                    "name": image.name,
+                    "reason": (
+                        f"大文字小文字だけが違う {first_by_key[key]} と同じ名前になるため書き出しません"
+                    ),
+                }
+            )
+            continue
+        first_by_key[key] = image.name
+        kept.append(image)
+    return kept, skipped
+
+
+# {
+#   責務: [ _lstat_source: 元パスの現在の状態をリンクをたどらずに取る ]
+#   処理: [ 1: os.lstat で元パスを調べる ]
+#   引数: [ path: 元ファイルのパス ]
+#   戻り値: [ st: os.lstat の結果 ]
+#   エラー: [ 取得できなければ OSError ]
+#   補足: [ 差し替えの検出を試験で再現できるよう、呼び出しを1か所にまとめている ]
+# }
+def _lstat_source(path: Path) -> os.stat_result:
+    return os.lstat(path)
+
+
+# {
+#   責務: [ _open_source_checked: 元画像を、開いた実体がパスの指す通常ファイルと同じ場合だけ開く ]
+#   処理: [ 1: 対応する環境では O_NOFOLLOW を付けて開く（リンクなら開けず飛ばす） 2: fstat で開いた実体、lstat でパスの現在の状態を取る 3: パスがリンク、開いた実体が通常ファイルでない、または dev・ino が違えば閉じて飛ばす 4: 一致すれば読み込み用のファイルを返す ]
+#   引数: [ src: 元画像のパス ]
+#   戻り値: [ handle: 開いたバイナリファイル（呼び出し側が閉じる） ]
+#   エラー: [ 開けない・検査で不一致なら SourceSkipped（理由を含む） ]
+#   補足: [ Windows には O_NOFOLLOW が無いため、開いた後に fd と lstat を比べて差し替えを検出する。fd は最初に開いた実体を指すので、後から差し替わっても別の場所は読まない。st_ino が0を返すファイルシステムでは dev・ino の比較が効かない ]
+# }
+def _open_source_checked(src: Path) -> BinaryIO:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(src, flags)
+    except OSError as error:
+        raise SourceSkipped(f"開けないため飛ばしました: {src.name} ({error.strerror})") from error
+    handle = os.fdopen(fd, "rb")
+    try:
+        opened = os.fstat(fd)
+        current = _lstat_source(src)
+    except OSError as error:
+        handle.close()
+        raise SourceSkipped(
+            f"確認できないため飛ばしました: {src.name} ({error.strerror})"
+        ) from error
+    same_object = (opened.st_dev, opened.st_ino) == (current.st_dev, current.st_ino)
+    if stat.S_ISLNK(current.st_mode) or not stat.S_ISREG(opened.st_mode) or not same_object:
+        handle.close()
+        raise SourceSkipped(f"開いた後に別のものへ変わったため飛ばしました: {src.name}")
+    return handle
+
+
+# {
+#   責務: [ _copy_exclusive: 開いた元ファイルを上書きせずに複写し、複写先の SHA-256 とサイズを返す ]
+#   処理: [ 1: 複写先を排他的作成（xb）で開く 2: 開いた元から読んだ分を書きながらハッシュに足す 3: 書き終えたらサイズを数える ]
+#   引数: [ reader: 開いた元ファイル（パスを開き直さず、この実体を読む）, dst: 複写先（存在しないこと） ]
 #   戻り値: [ entry: name・sha256・size を持つ辞書 ]
 #   エラー: [ dst が既にあれば FileExistsError ]
 # }
-def _copy_exclusive(src: Path, dst: Path) -> dict[str, Any]:
+def _copy_exclusive(reader: BinaryIO, dst: Path) -> dict[str, Any]:
     digest = hashlib.sha256()
     size = 0
-    with open(src, "rb") as reader, open(dst, "xb") as writer:
+    with open(dst, "xb") as writer:
         for chunk in iter(lambda: reader.read(CHUNK_SIZE), b""):
             writer.write(chunk)
             digest.update(chunk)
@@ -152,12 +232,12 @@ def _check_target(out: Path, names: Iterable[str]) -> None:
 
 # {
 #   責務: [ export_outputs: 選んだ画像と秘密を除いた設定を出力先へ書き出し、マニフェストを作る ]
-#   処理: [ 1: 元フォルダの画像候補を列挙する 2: 書く名前が出力先に無いか先に確かめる 3: 画像を排他的に複写しハッシュを記録する 4: 設定があれば秘密を除いて settings.json を書く 5: 一覧を manifest.json に書く ]
+#   処理: [ 1: 元フォルダの画像候補を列挙する 2: 大文字小文字だけが違う同名を1件に絞る 3: 書く名前が出力先に無いか先に確かめる 4: 画像を開いた実体で検査してから排他的に複写し、ハッシュを記録する 5: 設定があれば秘密を除いて settings.json を書く 6: 一覧と飛ばした理由を manifest.json に書く ]
 #   引数: [ src: 元フォルダ, out: 出力先フォルダ, settings: 利用者設定（Noneなら設定を書かない）, names: 書き出す画像名の集合（Noneなら全部） ]
-#   戻り値: [ manifest: files（name・sha256・size の一覧）を持つ辞書 ]
+#   戻り値: [ manifest: files（name・sha256・size の一覧）と skipped（name・reason の一覧）を持つ辞書 ]
 #   副作用: [ 出力先フォルダと各ファイルを作る。既存ファイルは変えない ]
 #   エラー: [ 元が無い・リンク・指定名が無い場合は ValueError。既存ファイルがあれば FileExistsError。出力先に何も書く前に検査する ]
-#   補足: [ 途中で書き込みに失敗した場合、書けた分は残す（自動削除しない） ]
+#   補足: [ 途中で書き込みに失敗した場合、書けた分は残す（自動削除しない）。検査で飛ばした画像は書かず skipped に理由を残す ]
 # }
 def export_outputs(
     src: Path,
@@ -170,6 +250,8 @@ def export_outputs(
     if src.is_symlink() or not src.is_dir():
         raise ValueError(f"元フォルダが存在しないかリンクです: {src}")
     images = _list_images(src, names)
+    # 大文字小文字だけが違う同名は後の1件を書かず、理由だけ記録する
+    images, skipped = _split_case_collisions(images)
     # 書く予定の名前をすべて先に決め、1つでも衝突すれば何も書かない
     planned = [image.name for image in images]
     if settings is not None:
@@ -179,9 +261,15 @@ def export_outputs(
 
     files: list[dict[str, Any]] = []
     for image in images:
-        files.append(_copy_exclusive(image, out / image.name))
+        try:
+            reader = _open_source_checked(image)
+        except SourceSkipped as error:
+            skipped.append({"name": image.name, "reason": str(error)})
+            continue
+        with reader:
+            files.append(_copy_exclusive(reader, out / image.name))
     if settings is not None:
         files.append(_write_json_exclusive(out / SETTINGS_NAME, sanitize_settings(settings)))
-    manifest = {"files": files}
+    manifest = {"files": files, "skipped": skipped}
     _write_json_exclusive(out / MANIFEST_NAME, manifest)
     return manifest

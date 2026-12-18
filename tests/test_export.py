@@ -6,7 +6,9 @@
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -262,3 +264,100 @@ def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert main(["--src", str(src), "--out", str(out)]) == 0
     assert main(["--src", str(src), "--out", str(out)]) == 1
     assert "上書き" in capsys.readouterr().err
+
+
+# {
+#   責務: [ _FakeEntry: 列挙結果の1件を真似る偽の入口 ]
+#   フィールド: [ name: 名前, path: パス文字列, _link: リンクとして扱うか ]
+#   補足: [ リンクを作れない環境でも列挙の振る舞いを試すために使う ]
+# }
+class _FakeEntry:
+    def __init__(self, name: str, path: Path) -> None:
+        self.name = name
+        self.path = str(path)
+        self._link = False
+
+    def is_symlink(self) -> bool:
+        return self._link
+
+    def is_file(self, follow_symlinks: bool = True) -> bool:
+        return True
+
+
+# {
+#   責務: [ _patch_scandir: 元フォルダの列挙結果を偽の一覧に差し替える ]
+#   処理: [ 1: 与えた名前から偽の入口の一覧を作る 2: os.scandir を差し替える ]
+#   引数: [ monkeypatch: 差し替え用, src: 元フォルダ, names: 列挙に出す名前の一覧 ]
+#   戻り値: [ なし ]
+#   副作用: [ テスト終了時に monkeypatch が元へ戻す ]
+# }
+def _patch_scandir(monkeypatch: pytest.MonkeyPatch, src: Path, names: list[str]) -> None:
+    entries = [_FakeEntry(name, src / name) for name in names]
+
+    class _FakeScandir:
+        def __enter__(self) -> list[_FakeEntry]:
+            return entries
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    monkeypatch.setattr("image_drawer.export.core.os.scandir", lambda _path: _FakeScandir())
+
+
+# {
+#   責務: [ test_case_only_name_collision_skips_second: 大文字小文字だけが違う同名は後の1件を書かず、理由を記録することを確かめる ]
+#   処理: [ 1: Shot.png の実ファイルを作り、列挙に shot.PNG を足す 2: 書き出す 3: 先の1件だけ複写され、後の1件が理由付きで skipped に入り、出力先に増えていないことを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: 差し替え用 ]
+#   戻り値: [ なし ]
+#   補足: [ 大文字小文字を区別するファイルシステムでも同じ結果になるよう列挙を差し替える。シンボリックリンクは使わない ]
+# }
+def test_case_only_name_collision_skips_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    _write(src / "Shot.png", b"first")
+    _patch_scandir(monkeypatch, src, ["Shot.png", "shot.PNG"])
+
+    manifest = export_outputs(src, out)
+
+    assert [entry["name"] for entry in manifest["files"]] == ["Shot.png"]
+    assert (out / "Shot.png").read_bytes() == b"first"
+    assert len(manifest["skipped"]) == 1
+    skipped = manifest["skipped"][0]
+    assert skipped["name"] == "shot.PNG"
+    assert "Shot.png" in skipped["reason"]
+    # pathlib は os.scandir を使うため、差し替えの影響を避けて os.listdir で数える
+    assert sorted(os.listdir(out)) == ["Shot.png", "manifest.json"]
+
+
+# {
+#   責務: [ test_replaced_source_is_skipped_and_recorded: 検査の時点で元が別のものに変わっていたら書かず、理由を記録することを確かめる ]
+#   処理: [ 1: 元の実ファイルを作る 2: 検査時に「リンク」または「別の実体」に見えるよう lstat を差し替える 3: 書き出し、画像が書かれず理由が記録され、マニフェストは作られることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: 差し替え用, kind: 差し替えの種類 ]
+#   戻り値: [ なし ]
+#   補足: [ 開いた後の差し替えを、リンクを作らずに再現する ]
+# }
+@pytest.mark.parametrize("kind", ["link", "other_object"])
+def test_replaced_source_is_skipped_and_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    _write(src / "a.png", b"data")
+    real = os.lstat(src / "a.png")
+    if kind == "link":
+        # リンクとして見える（種類がシンボリックリンク）
+        fake = SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=real.st_dev, st_ino=real.st_ino)
+    else:
+        # 通常ファイルだが、開いた実体とは別の番号（ino）
+        fake = SimpleNamespace(st_mode=real.st_mode, st_dev=real.st_dev, st_ino=real.st_ino + 1)
+    monkeypatch.setattr("image_drawer.export.core._lstat_source", lambda _path: fake)
+
+    manifest = export_outputs(src, out)
+
+    assert manifest["files"] == []
+    assert [entry["name"] for entry in manifest["skipped"]] == ["a.png"]
+    assert "別のもの" in manifest["skipped"][0]["reason"]
+    assert not (out / "a.png").exists()
+    assert (out / "manifest.json").exists()
