@@ -2,6 +2,7 @@
 
 ファイルは削除・移動・書き換えしない。容量は image_drawer.storage の読み取り関数で数える。
 画面にはファイル名・PID・内部の用語を出さず、design_storage_report.md の4行の言葉だけを使う。
+教師データの保存先は利用者が入力欄で指定する。空の時は既定の保存先を決めず、途中経過は 0 B とする。
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import tkinter as tk
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 from image_drawer.storage.cli import _human_size
 from image_drawer.storage.report import find_candidates, folder_usage
@@ -35,6 +36,12 @@ NOTES: dict[str, str] = {
 }
 # 教師データの保存先が未設定の時の注記
 UNSET_NOTE = "教師データの保存先が未設定のため、0 B として扱います"
+# 入力欄の見出し（利用者向けの言葉）
+TEACHER_DIR_LABEL = "教師データの保存先"
+# 保存先のフォルダが無い時の注記
+MISSING_DIR_STATUS = "教師データの保存先のフォルダが見つかりません。0 B として数えました"
+# 通常時の注記
+COUNTED_STATUS = "容量を数えました。ファイルは消していません"
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,19 @@ def total_text(usage: Mapping[str, int]) -> str:
 
 
 # {
+#   責務: [ teacher_dir_from_text: 入力欄の文字から教師データの保存先を決める（純粋関数） ]
+#   処理: [ 1: 前後の空白を取る 2: 空なら未設定（None）にする 3: 空でなければパスにする ]
+#   引数: [ text: 入力欄の文字 ]
+#   戻り値: [ path: 保存先のパス（未設定はNone） ]
+# }
+def teacher_dir_from_text(text: str) -> Path | None:
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    return Path(cleaned)
+
+
+# {
 #   責務: [ collect_usage: 4行の容量をフォルダから数える（読み取りのみ） ]
 #   処理: [ 1: 作品と画像・モデルのフォルダを数える 2: 教師データの保存先から失敗の記録を分けて数える 3: 途中経過は保存先の合計から失敗の記録を引く ]
 #   引数: [ project_root: リポジトリ直下, teacher_out: 教師データの保存先（未設定はNone） ]
@@ -111,14 +131,14 @@ def collect_usage(project_root: Path, teacher_out: Path | None) -> dict[str, int
 
 
 # {
-#   責務: [ StoragePanel: 保存容量の4行と合計を表示し、更新ボタンで数え直すTkの枠 ]
-#   フィールド: [ rows: 行ごとの値を表示するラベル, total: 合計のラベル, status: 最後の更新結果の注記 ]
+#   責務: [ StoragePanel: 保存容量の4行と合計を表示し、教師データの保存先を入力して、更新ボタンで数え直すTkの枠 ]
+#   フィールド: [ rows: 行ごとの値を表示するラベル, total: 合計のラベル, status: 最後の更新結果の注記, teacher_var: 保存先の入力欄の文字 ]
 # }
 class StoragePanel(ttk.Frame):
     # {
     #   責務: [ __init__: 画面の部品を作り、保存先を受け取る ]
-    #   処理: [ 1: 4行と合計の部品を作る 2: 更新ボタンを置く 3: 保存先を覚える ]
-    #   引数: [ master: 親の部品, project_root: リポジトリ直下（省略時はこのパッケージの親）, teacher_out: 教師データの保存先（省略時は未設定） ]
+    #   処理: [ 1: 保存先の入力欄と参照ボタンを作る 2: 4行と合計の部品を作る 3: 更新ボタンを置く 4: 保存先の初期値を入力欄へ入れる ]
+    #   引数: [ master: 親の部品, project_root: リポジトリ直下（省略時はこのパッケージの親）, teacher_out: 教師データの保存先の初期値（省略時は未設定） ]
     #   戻り値: [ なし ]
     #   副作用: [ 部品を作る。フォルダは読まない（更新ボタンを押した時だけ読む） ]
     # }
@@ -130,8 +150,16 @@ class StoragePanel(ttk.Frame):
     ) -> None:
         super().__init__(master)
         self.project_root = project_root or Path(__file__).resolve().parents[2]
-        self.teacher_out = teacher_out
         ttk.Label(self, text="保存容量", font=("", 11, "bold")).pack(anchor="w")
+        # 教師データの保存先の入力欄（空の時は0 Bとして扱い、既定の保存先は決めない）
+        self.teacher_var = tk.StringVar(
+            master=self, value="" if teacher_out is None else str(teacher_out)
+        )
+        dir_row = ttk.Frame(self)
+        dir_row.pack(fill="x", pady=(4, 2))
+        ttk.Label(dir_row, text=TEACHER_DIR_LABEL, width=20).pack(side="left")
+        ttk.Entry(dir_row, textvariable=self.teacher_var, width=40).pack(side="left")
+        ttk.Button(dir_row, text="参照...", command=self.choose_teacher_dir).pack(side="left")
         self.labels: dict[str, tuple[ttk.Label, ttk.Label]] = {}
         for label in STORAGE_LABELS:
             row = ttk.Frame(self)
@@ -149,17 +177,44 @@ class StoragePanel(ttk.Frame):
         ttk.Button(self, text="更新", command=self.refresh).pack(anchor="w", pady=(4, 0))
 
     # {
+    #   責務: [ teacher_dir: 入力欄から今の教師データの保存先を返す ]
+    #   処理: [ 1: 入力欄の文字を読む 2: teacher_dir_from_text で保存先にする ]
+    #   引数: [ なし ]
+    #   戻り値: [ path: 保存先のパス（未設定はNone） ]
+    #   副作用: [ なし ]
+    # }
+    def teacher_dir(self) -> Path | None:
+        return teacher_dir_from_text(self.teacher_var.get())
+
+    # {
+    #   責務: [ choose_teacher_dir: フォルダ選択の画面で保存先を選び、入力欄へ入れる ]
+    #   処理: [ 1: 標準のフォルダ選択を開く 2: 選ばれた時だけ入力欄を書き換える ]
+    #   引数: [ なし ]
+    #   戻り値: [ なし ]
+    #   副作用: [ 入力欄の文字を変える。ファイルは変更しない ]
+    #   補足: [ 取り消しの時は何もしない ]
+    # }
+    def choose_teacher_dir(self) -> None:
+        chosen = filedialog.askdirectory(parent=self)
+        if chosen:
+            self.teacher_var.set(chosen)
+
+    # {
     #   責務: [ refresh: 容量を数え直して画面の値を書き換える ]
-    #   処理: [ 1: collect_usage で数える 2: build_rows で行の文字を作る 3: 行と合計を書き換える ]
+    #   処理: [ 1: 入力欄の保存先で collect_usage により数える 2: build_rows で行の文字を作る 3: 行と合計を書き換える 4: 保存先が無ければ注記を出す ]
     #   引数: [ なし ]
     #   戻り値: [ なし ]
     #   副作用: [ 画面の表示を変える。ファイルは変更しない ]
     # }
     def refresh(self) -> None:
-        usage = collect_usage(self.project_root, self.teacher_out)
-        for row in build_rows(usage, teacher_set=self.teacher_out is not None):
+        teacher = self.teacher_dir()
+        usage = collect_usage(self.project_root, teacher)
+        for row in build_rows(usage, teacher_set=teacher is not None):
             size, note = self.labels[row.label]
             size.config(text=row.size_text)
             note.config(text=row.note)
         self.total.config(text=total_text(usage))
-        self.status.config(text="容量を数えました。ファイルは消していません")
+        if teacher is not None and not teacher.is_dir():
+            self.status.config(text=MISSING_DIR_STATUS)
+        else:
+            self.status.config(text=COUNTED_STATUS)
