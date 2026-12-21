@@ -1,6 +1,7 @@
 """保存容量パネルのテスト。純粋関数はTkを使わず、画面の構築だけ表示環境が無ければ飛ばす。"""
 
 import tkinter as tk
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,7 @@ from image_drawer.gui.storage_panel import (
     StoragePanel,
     build_rows,
     collect_usage,
+    teacher_dir_from_text,
     total_bytes,
     total_text,
 )
@@ -154,5 +156,45 @@ def test_panel_constructs_when_display_available(tmp_path):
         panel.refresh()
         assert set(panel.labels) == set(STORAGE_LABELS)
         assert panel.total.cget("text") == "合計 0 B"
+    finally:
+        root.destroy()
+
+
+# {
+#   責務: [ test_teacher_dir_from_text_treats_blank_as_unset: 空の入力は未設定、空白を除いたパスは保存先になることを確かめる ]
+#   処理: [ 1: 空と空白だけの入力でNoneになるか見る 2: 前後に空白がある入力が除いた保存先になるか見る ]
+#   引数: [ なし ]
+#   戻り値: [ なし ]
+# }
+def test_teacher_dir_from_text_treats_blank_as_unset():
+    assert teacher_dir_from_text("") is None
+    assert teacher_dir_from_text("   ") is None
+    assert teacher_dir_from_text("  some/dir  ") == Path("some/dir")
+
+
+# {
+#   責務: [ test_panel_teacher_dir_reflects_in_progress_row: 入力欄の保存先の使用量が途中経過の行に出ることを確かめる ]
+#   処理: [ 1: 一時フォルダに教師データを置く 2: 入力欄へそのパスを入れて更新する 3: 途中経過の行と合計を確かめる 4: 入力欄を空にすると0 Bへ戻ることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_panel_teacher_dir_reflects_in_progress_row(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("表示環境が無いため画面の構築を飛ばします")
+    try:
+        teacher = tmp_path / "teacher_out"
+        teacher.mkdir()
+        (teacher / "abc.json").write_bytes(b"z" * 300)
+        panel = StoragePanel(root, project_root=tmp_path)
+        panel.teacher_var.set(str(teacher))
+        panel.refresh()
+        assert panel.labels[LABEL_PROGRESS][0].cget("text") == "300 B"
+        assert "未設定" not in panel.labels[LABEL_PROGRESS][1].cget("text")
+        panel.teacher_var.set("")
+        panel.refresh()
+        assert panel.labels[LABEL_PROGRESS][0].cget("text") == "0 B"
+        assert "未設定" in panel.labels[LABEL_PROGRESS][1].cget("text")
     finally:
         root.destroy()
