@@ -1,0 +1,6 @@
+# 外部通信の許可リスト。1行に「リポジトリ相対パス 理由」を書く（スラッシュ区切り）。
+# 空のままなら、通信系のimportや呼び出しは1件も許可されていない。
+image_drawer/prompting/_net.py 外部送信の共通の入口。クラウド機能は利用者が明示的に選んだ時だけ使う（画面に送信先と送る内容を表示する。その表示は未実装で、次の単位で必須にする）
+image_drawer/prompting/openai_compatible.py クラウドVLMとローカルQwenの共通クライアント。利用者が明示的に選んだ時だけ外部へ画像を送る（同上）
+image_drawer/prompting/tagger_http.py タグ付けHTTPクライアント。利用者が明示的に選んだ時だけ外部へ送る（同上）
+image_drawer/prompting/_egress_policy.py 数値IPの解釈だけで通信しない（許可の判定用）

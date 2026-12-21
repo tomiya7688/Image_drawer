@@ -34,6 +34,7 @@
 - [初回の手順（最初の1枚まで）](design_getting_started.md)：利用者向け手順書の目的・構成・確認結果。手順書は[利用者向け手順書](../users/getting_started.md)（F41）。
 - [ディスク使用量の確認（storage report）](design_storage_report.md)：生成物・キャッシュ・一時ファイルの容量と、片付けてよい候補の一覧（削除はしない）（F38）。
 - [作業単位の進め方](design_unit_of_work.md)：1回の作業（選定・設計・実装・評価・PR）を目安5000行で回す手順と、`scripts/unit_gate.py`の確認。
+- [外部通信がないことの確認](design_offline_check.md)：通信しうるimportと呼び出しをソースから一覧し、許可リストと照合する検査（F43）。
 - [入口文書の分割手順](doc_split_procedure.md)：AGENTS.md などが上限を超えた時に、情報を消さずに子文書へ移す手順。
 - [品質と導線の見直し](design_quality_review.md)：現状の手抜き箇所、学習・推論ユーザーの導線、直す順序（最新）。
 - [練習による上達の学習設計](design_practice_learning.md)：人が反復練習して上達する過程を学習にする設計。自作の描き順、模写・記憶・想像の段階、反復練習の予定表。
