@@ -177,14 +177,17 @@ class StoragePanel(ttk.Frame):
         ttk.Button(self, text="更新", command=self.refresh).pack(anchor="w", pady=(4, 0))
 
     # {
-    #   責務: [ teacher_dir: 入力欄から今の教師データの保存先を返す ]
-    #   処理: [ 1: 入力欄の文字を読む 2: teacher_dir_from_text で保存先にする ]
+    #   責務: [ teacher_dir: 入力欄から今の教師データの保存先を返す（相対パスはproject_root基準） ]
+    #   処理: [ 1: 入力欄の文字を teacher_dir_from_text でパスにする 2: 未設定ならNoneを返す 3: 絶対パスはそのまま返す 4: 相対パスはproject_rootに結合する（cwdは使わない） ]
     #   引数: [ なし ]
     #   戻り値: [ path: 保存先のパス（未設定はNone） ]
     #   副作用: [ なし ]
     # }
     def teacher_dir(self) -> Path | None:
-        return teacher_dir_from_text(self.teacher_var.get())
+        path = teacher_dir_from_text(self.teacher_var.get())
+        if path is None or path.is_absolute():
+            return path
+        return self.project_root / path
 
     # {
     #   責務: [ choose_teacher_dir: フォルダ選択の画面で保存先を選び、入力欄へ入れる ]

@@ -173,6 +173,32 @@ def test_teacher_dir_from_text_treats_blank_as_unset():
 
 
 # {
+#   責務: [ test_panel_relative_teacher_dir_resolves_from_project_root: 相対パスの保存先がcwdではなくproject_root基準で数えられることを確かめる ]
+#   処理: [ 1: project_root配下に教師データを置き、cwdを別フォルダへ移す 2: 相対パスを入力して更新する 3: teacher_dirがproject_root結合のパスか見る 4: 途中経過の行が300 Bになることを見る ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: cwdを一時的に変える ]
+#   戻り値: [ なし ]
+# }
+def test_panel_relative_teacher_dir_resolves_from_project_root(tmp_path, monkeypatch):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("表示環境が無いため画面の構築を飛ばします")
+    try:
+        (tmp_path / "rel_out").mkdir()
+        (tmp_path / "rel_out" / "abc.json").write_bytes(b"z" * 300)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        panel = StoragePanel(root, project_root=tmp_path)
+        panel.teacher_var.set("  rel_out  ")
+        assert panel.teacher_dir() == tmp_path / "rel_out"
+        panel.refresh()
+        assert panel.labels[LABEL_PROGRESS][0].cget("text") == "300 B"
+    finally:
+        root.destroy()
+
+
+# {
 #   責務: [ test_panel_teacher_dir_reflects_in_progress_row: 入力欄の保存先の使用量が途中経過の行に出ることを確かめる ]
 #   処理: [ 1: 一時フォルダに教師データを置く 2: 入力欄へそのパスを入れて更新する 3: 途中経過の行と合計を確かめる 4: 入力欄を空にすると0 Bへ戻ることを確かめる ]
 #   引数: [ tmp_path: 一時フォルダ ]
