@@ -46,6 +46,7 @@
 - [プロンプトのタグ解決](design_ja_tags.md)：日本語・英語を意味の合うDanbooru系タグへ解決する（文とタグの分離、規則、辞書、意味検索）。
 - [先行研究と、人間の描き方の知識](design_prior_work_and_drawing_knowledge.md)：近い手法の整理と、描画の基本知識を制約・報酬へ落とす計画。
 - [プロンプト解釈部の調査](prompt_interpreter_survey.md)：他モデルのテキスト条件付けの調査と、解釈部の強化方針。
+- [AI生成の表示（AI mark）](design_ai_mark.md)：生成PNGにAI生成であることを示すtEXtを入れる設計（F48）。
 - [既存コードと設計の整合監査](design_audit.md)：再利用できる機能、直す契約、未実装の一覧（S0当時の記録）。
 
 ## 設計

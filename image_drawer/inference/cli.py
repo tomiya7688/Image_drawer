@@ -48,6 +48,11 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--overwrite", action="store_true", help="既知の出力ファイルだけ上書き")
     parser.add_argument("--frames", choices=("none", "stages"), default="none")
     parser.add_argument(
+        "--ai-mark",
+        action="store_true",
+        help="生成PNGにAI生成の印（tEXt Description）を入れる。既定は入れない",
+    )
+    parser.add_argument(
         "--expect-image", metavar="PNG", help="再生画素と一致するか確認（再生のみ）"
     )
     parser.add_argument(
@@ -137,7 +142,7 @@ def _draw(args: argparse.Namespace, registry: PolicyRegistry) -> int:
         resolver = build_resolver([Path(v) for v in args.tag_vocab], embedder, cache)
         transform = make_transform(resolver)
     outcome = generate_episode(request, registry, prompt_transform=transform)
-    written = write_outcome(outcome, out_dir, overwrite=args.overwrite)
+    written = write_outcome(outcome, out_dir, overwrite=args.overwrite, ai_mark=args.ai_mark)
     document: dict[str, Any] = {
         "status": outcome.status,
         "image_path": str(written.image_path),
@@ -175,12 +180,16 @@ def _replay(args: argparse.Namespace) -> int:
         if (width, height, expected) != (image.width, image.height, image.rgba):
             raise ReplayMismatchError("再生画素が--expect-imageと一致しません")
     prepare_out_dir(out_dir, args.overwrite)
-    png = encode_png_rgba(output.image.width, output.image.height, output.image.rgba)
+    png = encode_png_rgba(
+        output.image.width, output.image.height, output.image.rgba, ai_mark=args.ai_mark
+    )
     write_atomic(out_dir / IMAGE_FILE, png)
     frames = []
     for stage_id, frame in output.stage_frames.items():
         path = out_dir / f"frame_{stage_id}.png"
-        write_atomic(path, encode_png_rgba(frame.width, frame.height, frame.rgba))
+        write_atomic(
+            path, encode_png_rgba(frame.width, frame.height, frame.rgba, ai_mark=args.ai_mark)
+        )
         frames.append(str(path))
     _emit(
         sys.stdout,
