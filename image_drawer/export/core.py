@@ -145,14 +145,35 @@ def _lstat_source(path: Path) -> os.stat_result:
 
 # {
 #   責務: [ _open_source_checked: 元画像を、開いた実体がパスの指す通常ファイルと同じ場合だけ開く ]
-#   処理: [ 1: 対応する環境では O_NOFOLLOW を付けて開く（リンクなら開けず飛ばす） 2: fstat で開いた実体、lstat でパスの現在の状態を取る 3: パスがリンク、開いた実体が通常ファイルでない、または dev・ino が違えば閉じて飛ばす 4: 一致すれば読み込み用のファイルを返す ]
-#   引数: [ src: 元画像のパス ]
+#   処理: [ 1: 開く前に lstat でパスを調べ、リンク・通常ファイル以外なら開かず飛ばす 2: 列挙時の実体（expected）があれば dev・ino が一致するか比べ、違えば飛ばす 3: 対応する環境では O_NOFOLLOW と O_NONBLOCK を付けて開く（FIFOでもブロックしない） 4: fstat で開いた実体、lstat でパスの現在の状態を取る 5: パスがリンク、開いた実体が通常ファイルでない、または dev・ino が違えば閉じて飛ばす 6: 一致すれば読み込み用のファイルを返す ]
+#   引数: [ src: 元画像のパス, expected: 列挙時に取った lstat の結果（不明なら None） ]
 #   戻り値: [ handle: 開いたバイナリファイル（呼び出し側が閉じる） ]
 #   エラー: [ 開けない・検査で不一致なら SourceSkipped（理由を含む） ]
-#   補足: [ Windows には O_NOFOLLOW が無いため、開いた後に fd と lstat を比べて差し替えを検出する。fd は最初に開いた実体を指すので、後から差し替わっても別の場所は読まない。st_ino が0を返すファイルシステムでは dev・ino の比較が効かない ]
+#   補足: [ Windows には O_NOFOLLOW・O_NONBLOCK が無いため、開く前の lstat で FIFO 等を飛ばし、開いた後に fd と lstat を比べて差し替えを検出する。fd は最初に開いた実体を指すので、後から差し替わっても別の場所は読まない。st_ino が0を返すファイルシステムでは dev・ino の比較が効かない ]
 # }
-def _open_source_checked(src: Path) -> BinaryIO:
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+def _open_source_checked(src: Path, expected: os.stat_result | None = None) -> BinaryIO:
+    # 開く前に、リンク・通常ファイル以外（FIFO等）へ変わっていれば、ブロックする前に飛ばす
+    try:
+        before = _lstat_source(src)
+    except OSError as error:
+        raise SourceSkipped(
+            f"確認できないため飛ばしました: {src.name} ({error.strerror})"
+        ) from error
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+        raise SourceSkipped(f"開く前に別のものへ変わっていたため飛ばしました: {src.name}")
+    # 列挙時の実体と違えば、列挙後に別のファイルへ置き換えられたとみなして飛ばす
+    if expected is not None and (before.st_dev, before.st_ino) != (
+        expected.st_dev,
+        expected.st_ino,
+    ):
+        raise SourceSkipped(f"列挙後に別のものへ変わったため飛ばしました: {src.name}")
+    # O_NONBLOCK は書き手のいない FIFO でも open が止まらないようにする（Windows には無いので 0）
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(src, flags)
     except OSError as error:
@@ -253,7 +274,7 @@ def _check_target(out: Path, names: Iterable[str]) -> None:
 
 # {
 #   責務: [ export_outputs: 選んだ画像と秘密を除いた設定を出力先へ書き出し、マニフェストを作る ]
-#   処理: [ 1: 元フォルダの画像候補を列挙する 2: 大文字小文字だけが違う同名を1件に絞る 3: 書く名前が出力先に無いか先に確かめる 4: 画像を開いた実体で検査してから排他的に複写し、ハッシュを記録する 5: 設定があれば秘密を除いて settings.json を書く 6: 一覧と飛ばした理由を manifest.json に書く ]
+#   処理: [ 1: 元フォルダの画像候補を列挙する 2: 大文字小文字だけが違う同名を1件に絞る 3: 書く名前が出力先に無いか先に確かめる 4: 列挙時の実体を控え、開く直前と開いた後に検査してから排他的に複写し、ハッシュを記録する 5: 設定があれば秘密を除いて settings.json を書く 6: 一覧と飛ばした理由を manifest.json に書く ]
 #   引数: [ src: 元フォルダ, out: 出力先フォルダ, settings: 利用者設定（Noneなら設定を書かない）, names: 書き出す画像名の集合（Noneなら全部） ]
 #   戻り値: [ manifest: files（name・sha256・size の一覧）と skipped（name・reason の一覧）を持つ辞書 ]
 #   副作用: [ 出力先フォルダと各ファイルを作る。既存ファイルは変えない ]
@@ -280,10 +301,18 @@ def export_outputs(
     planned.append(MANIFEST_NAME)
     _check_target(out, planned)
 
+    # 列挙時の実体を控え、開く直前に同じものか比べられるようにする（控えられない時は None）
+    snapshots: dict[Path, os.stat_result | None] = {}
+    for image in images:
+        try:
+            snapshots[image] = _lstat_source(image)
+        except OSError:
+            snapshots[image] = None
+
     files: list[dict[str, Any]] = []
     for image in images:
         try:
-            reader = _open_source_checked(image)
+            reader = _open_source_checked(image, snapshots[image])
         except SourceSkipped as error:
             skipped.append({"name": image.name, "reason": str(error)})
             continue
