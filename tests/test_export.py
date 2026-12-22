@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ import pytest
 
 from image_drawer.export import export_outputs, sanitize_settings, sha256_file
 from image_drawer.export.cli import main
+from image_drawer.export.core import SourceSkipped, _is_link_or_junction, _open_source_checked
 
 
 # {
@@ -421,3 +424,88 @@ def test_replaced_source_is_skipped_and_recorded(
     assert "別のもの" in manifest["skipped"][0]["reason"]
     assert not (out / "a.png").exists()
     assert (out / "manifest.json").exists()
+
+
+# {
+#   責務: [ test_sanitize_removes_secret_keys_inside_tuple: タプルの中の辞書からも秘密キーを除くことを確かめる ]
+#   処理: [ 1: タプルの中に秘密キーを持つ辞書を入れる 2: 秘密が消え、結果もタプルのままであることを確かめる 3: 元の設定は変わらないことを確かめる ]
+#   引数: [ なし ]
+#   戻り値: [ なし ]
+# }
+def test_sanitize_removes_secret_keys_inside_tuple() -> None:
+    settings = {"pair": ({"api_key": "x", "keep": 1}, "v")}
+
+    clean = sanitize_settings(settings)
+
+    assert clean == {"pair": ({"keep": 1}, "v")}
+    assert isinstance(clean["pair"], tuple)
+    assert settings["pair"][0] == {"api_key": "x", "keep": 1}
+
+
+# {
+#   責務: [ test_junction_detected_with_attribute_path: Python 3.11 相当の属性判定でジャンクションを検出することを確かめる ]
+#   処理: [ 1: 実フォルダへのジャンクションを mklink /J で作る 2: 3.12未満の判定経路に切り替える 3: ジャンクションは真、通常フォルダは偽になることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: 判定経路の切替え用 ]
+#   戻り値: [ なし ]
+#   補足: [ Windows 以外では実行しない。後始末で os.rmdir によりジャンクションだけを消す ]
+# }
+@pytest.mark.skipif(sys.platform != "win32", reason="ジャンクションは Windows の機能")
+def test_junction_detected_with_attribute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(target)],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.setattr("image_drawer.export.core._HAS_IS_JUNCTION", False)
+    try:
+        assert _is_link_or_junction(junction) is True
+        assert _is_link_or_junction(target) is False
+    finally:
+        os.rmdir(junction)
+
+
+# {
+#   責務: [ test_attribute_failure_is_treated_as_link: 属性の取得に失敗したら安全側でリンク扱いにすることを確かめる ]
+#   処理: [ 1: 3.12未満の判定経路に切り替える 2: 属性の取得が失敗するようにする 3: 通常フォルダでも真（リンク扱い）になることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: 判定経路と失敗の差し替え用 ]
+#   戻り値: [ なし ]
+# }
+@pytest.mark.skipif(sys.platform != "win32", reason="属性による判定は Windows の経路")
+def test_attribute_failure_is_treated_as_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    monkeypatch.setattr("image_drawer.export.core._HAS_IS_JUNCTION", False)
+
+    def _fail(_path: Path) -> int:
+        raise OSError("属性を取得できない")
+
+    monkeypatch.setattr("image_drawer.export.core._reparse_attributes", _fail)
+
+    assert _is_link_or_junction(folder) is True
+
+
+# {
+#   責務: [ test_directory_replacing_source_is_skipped_before_fdopen: 元がディレクトリに置き換わっていたら IsADirectoryError ではなく飛ばすことを確かめる ]
+#   処理: [ 1: ディレクトリを元画像の名前で作る 2: 開く前の確認だけ通常ファイルに見せる 3: 開くと SourceSkipped になり、他の例外にならないことを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: lstat の差し替え用 ]
+#   戻り値: [ なし ]
+#   補足: [ Windows では open 自体が拒否され、Linux では fstat で判定される。どちらも SourceSkipped になる ]
+# }
+def test_directory_replacing_source_is_skipped_before_fdopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "a.png"
+    folder.mkdir()
+    real = os.lstat(folder)
+    fake = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_dev=real.st_dev, st_ino=real.st_ino)
+    monkeypatch.setattr("image_drawer.export.core._lstat_source", lambda _path: fake)
+
+    with pytest.raises(SourceSkipped):
+        _open_source_checked(folder)

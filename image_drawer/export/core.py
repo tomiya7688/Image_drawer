@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -21,6 +22,10 @@ SETTINGS_NAME = "settings.json"
 MANIFEST_NAME = "manifest.json"
 # ハッシュ計算と複写の1回で読む大きさ（バイト）
 CHUNK_SIZE = 1024 * 1024
+# Windows の再解析点（ジャンクション等）を示すファイル属性ビット
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# Path.is_junction() は Python 3.12 以降にだけあるため、版で判定方法を切り替える
+_HAS_IS_JUNCTION = sys.version_info >= (3, 12)
 
 
 # {
@@ -34,10 +39,10 @@ class SourceSkipped(Exception):
 
 # {
 #   責務: [ sanitize_settings: 設定から秘密らしいキーとその値を取り除く ]
-#   処理: [ 1: 辞書のキーを小文字にして秘密の部分文字列と照合する 2: 一致したキーは値ごと除く 3: 残りの値は辞書・リストを再帰的に処理する ]
+#   処理: [ 1: 辞書のキーを小文字にして秘密の部分文字列と照合する 2: 一致したキーは値ごと除く 3: 残りの値は辞書・リスト・タプルを再帰的に処理する（タプルは タプルのまま返す） ]
 #   引数: [ settings: 利用者の設定（JSONにできる値） ]
 #   戻り値: [ clean: 秘密を除いた新しい設定。元の値は変えない ]
-#   補足: [ キー名だけで判定する。値の中身は見ない ]
+#   補足: [ キー名だけで判定する。値の中身は見ない。タプルの中の辞書にある秘密キーも除く ]
 # }
 def sanitize_settings(settings: Any) -> Any:
     if isinstance(settings, dict):
@@ -50,6 +55,9 @@ def sanitize_settings(settings: Any) -> Any:
         return clean
     if isinstance(settings, list):
         return [sanitize_settings(item) for item in settings]
+    if isinstance(settings, tuple):
+        # タプルの中の辞書も秘密を除くため、要素ごとに再帰処理してタプルに戻す
+        return tuple(sanitize_settings(item) for item in settings)
     return settings
 
 
@@ -178,20 +186,26 @@ def _open_source_checked(src: Path, expected: os.stat_result | None = None) -> B
         fd = os.open(src, flags)
     except OSError as error:
         raise SourceSkipped(f"開けないため飛ばしました: {src.name} ({error.strerror})") from error
-    handle = os.fdopen(fd, "rb")
+    # 通常ファイルか確かめてから fdopen する。ディレクトリ等は fdopen 前に飛ばし、fd を閉じる
     try:
         opened = os.fstat(fd)
         current = _lstat_source(src)
     except OSError as error:
-        handle.close()
+        os.close(fd)
         raise SourceSkipped(
             f"確認できないため飛ばしました: {src.name} ({error.strerror})"
         ) from error
     same_object = (opened.st_dev, opened.st_ino) == (current.st_dev, current.st_ino)
     if stat.S_ISLNK(current.st_mode) or not stat.S_ISREG(opened.st_mode) or not same_object:
-        handle.close()
+        os.close(fd)
         raise SourceSkipped(f"開いた後に別のものへ変わったため飛ばしました: {src.name}")
-    return handle
+    try:
+        return os.fdopen(fd, "rb")
+    except OSError as error:
+        os.close(fd)
+        raise SourceSkipped(
+            f"確認できないため飛ばしました: {src.name} ({error.strerror})"
+        ) from error
 
 
 # {
@@ -234,21 +248,41 @@ def _write_json_exclusive(dst: Path, data: Any) -> dict[str, Any]:
 
 # {
 #   責務: [ _is_link_or_junction: 与えたフォルダが既存のシンボリックリンクまたはジャンクションかを判定する ]
-#   処理: [ 1: 実体が無ければ偽にする 2: シンボリックリンクか確かめる 3: Windowsのジャンクションを確かめる（Python 3.12以降のみ判定できる） ]
+#   処理: [ 1: 実体が無ければ偽にする 2: シンボリックリンクか確かめる 3: Windows以外なら偽にする 4: Python 3.12以降は is_junction で、3.11以前は lstat の再解析点属性で確かめる 5: 判定に失敗したら安全側としてリンク扱い（真）にする ]
 #   引数: [ folder: 調べるパス ]
-#   戻り値: [ 真ならリンクまたはジャンクション、偽ならそれ以外 ]
+#   戻り値: [ 真ならリンクまたはジャンクション（または判定不能）、偽ならそれ以外 ]
 #   副作用: [ なし ]
-#   エラー: [ なし ]
-#   補足: [ Python 3.11ではジャンクションを判定できないため、os.path.islink の結果だけを使う ]
+#   エラー: [ なし。判定中の例外は捕まえて真を返す ]
+#   補足: [ 再解析点の属性は、ジャンクション以外の再解析点も真にする（安全側） ]
 # }
 def _is_link_or_junction(folder: Path) -> bool:
     if not os.path.lexists(folder):
         return False
     if folder.is_symlink() or os.path.islink(folder):
         return True
-    # is_junction は 3.12 以降にだけある
-    is_junction = getattr(folder, "is_junction", None)
-    return bool(is_junction is not None and is_junction())
+    # ジャンクションは Windows にだけあるため、他の環境では判定しない
+    if sys.platform != "win32":
+        return False
+    try:
+        if _HAS_IS_JUNCTION:
+            return bool(folder.is_junction())
+        attributes = _reparse_attributes(folder)
+    except (OSError, AttributeError, TypeError, ValueError):
+        # 判定できなければ安全側（リンク扱い）に倒し、書き出しを拒否する
+        return True
+    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+# {
+#   責務: [ _reparse_attributes: パスのファイル属性（Windowsの再解析点を含む）を、リンクをたどらずに取る ]
+#   処理: [ 1: os.lstat の st_file_attributes を読む ]
+#   引数: [ folder: 調べるパス ]
+#   戻り値: [ attributes: ファイル属性のビット値 ]
+#   エラー: [ 取得できなければ OSError、属性が無ければ AttributeError ]
+#   補足: [ Python 3.11 のジャンクション判定に使う。呼び出しを1か所にまとめ、試験で失敗を再現できるようにしている ]
+# }
+def _reparse_attributes(folder: Path) -> int:
+    return int(os.lstat(folder).st_file_attributes)
 
 
 # {
