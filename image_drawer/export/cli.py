@@ -46,10 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 # {
 #   責務: [ main: 引数を読み、書き出しを実行して終了コードを返す ]
-#   処理: [ 1: 引数を解析する 2: --settings があればJSONとして読む 3: export_outputs を呼ぶ 4: 件数を表示する ]
+#   処理: [ 1: 引数を解析する 2: --settings があればJSONとして読み、辞書であることを確かめる 3: export_outputs を呼ぶ 4: 件数を表示する ]
 #   引数: [ argv: コマンドライン引数の一覧（Noneなら sys.argv を使う） ]
 #   戻り値: [ code: 成功なら0、失敗なら1 ]
-#   エラー: [ 書き出し不可・設定JSONの読込失敗は理由を表示して1を返す ]
+#   エラー: [ 書き出し不可・設定JSONの読込失敗・設定JSONがオブジェクトでない場合は理由を表示して1を返す ]
 # }
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
@@ -58,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.settings is not None:
             with open(args.settings, encoding="utf-8") as handle:
                 settings = json.load(handle)
+            # 設定は辞書（JSONオブジェクト）だけを受け付ける。配列や数値では下流の処理が例外になるため、ここで理由を出して止める。
+            if not isinstance(settings, dict):
+                raise ValueError(
+                    f"設定JSONはオブジェクト（{{...}}）である必要があります（実際の型: {type(settings).__name__}）"
+                )
         names = set(args.name) if args.name else None
         manifest = export_outputs(args.src, args.out, settings=settings, names=names)
     except (OSError, ValueError, json.JSONDecodeError) as error:

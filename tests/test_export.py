@@ -307,6 +307,26 @@ def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
 
 
 # {
+#   責務: [ test_cli_rejects_non_object_settings: 設定JSONが配列のとき理由を出して終了コード1になることを確かめる ]
+#   処理: [ 1: 元画像と配列の設定JSONを作る 2: --settings 付きで main を呼ぶ 3: 終了コードと標準エラーを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, capsys: 標準出力と標準エラーの取得 ]
+#   戻り値: [ なし ]
+# }
+def test_cli_rejects_non_object_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    settings = tmp_path / "settings.json"
+    _write(src / "a.png", b"a")
+    settings.write_text("[1, 2, 3]", encoding="utf-8")
+
+    assert main(["--src", str(src), "--out", str(out), "--settings", str(settings)]) == 1
+    assert "オブジェクト" in capsys.readouterr().err
+    assert not out.exists()
+
+
+# {
 #   責務: [ _FakeEntry: 列挙結果の1件を真似る偽の入口 ]
 #   フィールド: [ name: 名前, path: パス文字列, _link: リンクとして扱うか ]
 #   補足: [ リンクを作れない環境でも列挙の振る舞いを試すために使う ]
