@@ -7,6 +7,10 @@ import zlib
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PIXELS = 1024 * 1024 * 4
+# AI生成の表示（F48）: tEXtチャンクの中身。キーはDescription（画像の内容説明）。ASCIIだけでLatin-1に収まる。
+AI_MARK_TEXT = (
+    b"Description\x00AI-generated image. Tool: Image Drawer. Policy: AI Generated Mark v1 (F48)."
+)
 
 
 # {
@@ -22,17 +26,23 @@ def _chunk(kind: bytes, data: bytes) -> bytes:
 
 
 # {
-#   責務: [ encode_png_rgba: RGBA8をPNGにする。filter 0・圧縮レベル固定でメタデータを持たない ]
+#   責務: [ encode_png_rgba: RGBA8をPNGにする。filter 0・圧縮レベル固定。ai_markが真のときだけAI生成の表示(tEXt)を入れる ]
+#   引数: [ width: 画素の幅, height: 画素の高さ, rgba: RGBA8の画素列, ai_mark: AI生成の表示を入れるか（既定は入れない） ]
+#   戻り値: [ PNGのバイト列 ]
+#   エラー: [ PngError: 画素数が寸法と一致しない ]
 # }
-def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
+def encode_png_rgba(width: int, height: int, rgba: bytes, ai_mark: bool = False) -> bytes:
     if width < 1 or height < 1 or len(rgba) != width * height * 4:
         raise PngError("画素数が寸法と一致しません")
     stride = width * 4
     raw = b"".join(b"\x00" + rgba[row * stride : (row + 1) * stride] for row in range(height))
     header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    # 表示の印はIHDRの直後・IDATの前に置く（tEXtはLatin-1のみなので英数字だけを使う）
+    mark = _chunk(b"tEXt", AI_MARK_TEXT) if ai_mark else b""
     return (
         SIGNATURE
         + _chunk(b"IHDR", header)
+        + mark
         + _chunk(b"IDAT", zlib.compress(raw, 6))
         + _chunk(b"IEND", b"")
     )

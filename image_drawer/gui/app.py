@@ -33,6 +33,7 @@ from image_drawer.gui.viewmodel import (
     ViewerLoadError,
     ViewerModel,
 )
+from image_drawer.gui.storage_panel import StoragePanel
 from image_drawer.inference.cli import default_policies
 from image_drawer.inference.png import encode_png_rgba
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
@@ -401,6 +402,8 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
     registry = policies if policies is not None else default_policies([], None)
     tabs.add(GenerationView(tabs, GenerationController(registry), replay), text="生成")
     tabs.add(DatasetView(tabs, DatasetPanelModel()), text="Dataset")
+    # 設定タブ: 保存容量のセクション（削除はせず表示だけ）
+    tabs.add(StoragePanel(tabs), text="設定")
     teacher = _teacher_tab_frame(tabs)
     if teacher is not None:
         tabs.add(teacher, text="教師描画")

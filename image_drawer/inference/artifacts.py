@@ -128,10 +128,12 @@ def prepare_out_dir(out_dir: Path, overwrite: bool) -> None:
 
 # {
 #   責務: [ write_outcome: 結果を保存する。completeはepisode.json、draftはdraft.jsonを書く ]
-#   処理: [ 上書き時は、反対側の古い既知ファイル（draft時のepisode.json等）だけ削除する。他は触らない ]
+#   処理: [ 上書き時は、反対側の古い既知ファイル（draft時のepisode.json等）だけ削除する。他は触らない。ai_markが真のときだけimage.pngにAI生成の印を入れる ]
+#   引数: [ outcome: 描画結果, out_dir: 出力先, overwrite: 既知ファイルの上書き可否, ai_mark: AI生成の印を入れるか（既定は入れない） ]
+#   戻り値: [ WrittenOutcome: 保存したファイルの場所と画素・PNGのハッシュ ]
 # }
 def write_outcome(
-    outcome: DrawOutcome, out_dir: Path, *, overwrite: bool = False
+    outcome: DrawOutcome, out_dir: Path, *, overwrite: bool = False, ai_mark: bool = False
 ) -> WrittenOutcome:
     prepare_out_dir(out_dir, overwrite)
     complete = outcome.status == COMPLETE
@@ -139,7 +141,9 @@ def write_outcome(
     main_bytes = (
         dumps_episode(outcome.episode).encode("utf-8") if complete else draft_bytes(outcome)
     )
-    png = encode_png_rgba(outcome.image.width, outcome.image.height, outcome.image.rgba)
+    png = encode_png_rgba(
+        outcome.image.width, outcome.image.height, outcome.image.rgba, ai_mark=ai_mark
+    )
     attempts = attempts_bytes(outcome.attempts)
     if overwrite:
         (out_dir / (DRAFT_FILE if complete else EPISODE_FILE)).unlink(missing_ok=True)
