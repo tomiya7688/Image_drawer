@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,17 @@ from image_drawer.teacher import build
 # {
 #   責務: [ TeacherBuildModel: 描画の開始・停止・状態の読み取りを、GUIから独立して行う ]
 #   処理: [ 1: 開始は受理（ロックと実行IDの確定）を同期で行い、描画は別スレッドで行う 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は開始時の保存先と実行IDへ書く ]
-#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, run_id: 開始した実行のID（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone） ]
+#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, run_id: 開始した実行のID（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone）, remember: 開始した保存先を覚える関数（無ければNone） ]
 # }
 class TeacherBuildModel:
-    def __init__(self) -> None:
+    # {
+    #   責務: [ __init__: 実行の状態を空にする ]
+    #   処理: [ 1: キューと実行の状態を用意する 2: 保存先を覚える関数を持つ ]
+    #   引数: [ remember: 開始した保存先を受け取る関数（省略時は覚えない） ]
+    #   戻り値: [ なし ]
+    # }
+    def __init__(self, remember: Callable[[Path], None] | None = None) -> None:
+        self.remember = remember
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.thread: threading.Thread | None = None
         self.run_out: Path | None = None
@@ -37,7 +45,7 @@ class TeacherBuildModel:
     #   責務: [ start: 描画を開始する。実行中なら何もしない ]
     #   処理: [
     #     1: 実行中かを確かめる 2: 画像一覧を読む 3: begin_run で排他ロックと実行IDを同期で確定し、開始時の保存先を覚える
-    #     4: finish_run を別スレッドで呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す
+    #     4: finish_run を別スレッドで呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す 6: 開始できた保存先を remember へ渡す
     #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
     #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない・スレッドを起動できない時はFalse（理由は last_error。実行中なら None） ]
@@ -82,6 +90,8 @@ class TeacherBuildModel:
         self.thread = thread
         self.run_out = out
         self.run_id = handle.run_id
+        if self.remember is not None:
+            self.remember(out)
         return True
 
     # {
