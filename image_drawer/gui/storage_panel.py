@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 from image_drawer.storage.cli import _human_size
-from image_drawer.storage.report import find_candidates, folder_usage
+from image_drawer.storage.report import FAILED_FILE
 
 # 画面の行の表示名（設計書の4つの言葉と同じ）
 LABEL_WORKS = "作品と画像"
@@ -42,6 +43,8 @@ TEACHER_DIR_LABEL = "教師データの保存先"
 MISSING_DIR_STATUS = "教師データの保存先のフォルダが見つかりません。0 B として数えました"
 # 通常時の注記
 COUNTED_STATUS = "容量を数えました。ファイルは消していません"
+# 読み取れない場所があった時の注記（絶対パスなどの詳細は出さない）
+INCOMPLETE_STATUS = "読み取れない場所があり、容量は不完全です"
 
 
 @dataclass(frozen=True)
@@ -105,29 +108,103 @@ def teacher_dir_from_text(text: str) -> Path | None:
 
 
 # {
-#   責務: [ collect_usage: 4行の容量をフォルダから数える（読み取りのみ） ]
-#   処理: [ 1: 作品と画像・モデルのフォルダを数える 2: 教師データの保存先から失敗の記録を分けて数える 3: 途中経過は保存先の合計から失敗の記録を引く ]
+#   責務: [ UsageReport: 1回の集計結果（容量・保存先の有無・読めない場所の有無）を運ぶ ]
+#   フィールド: [ usage: 表示名→バイト数の辞書, teacher_exists: 保存先のフォルダが存在したか（未設定はNone）, incomplete: 読めない場所が1つでもあったか ]
+# }
+@dataclass(frozen=True)
+class UsageReport:
+    usage: dict[str, int]
+    teacher_exists: bool | None
+    incomplete: bool
+
+
+# {
+#   責務: [ _iter_files: フォルダ配下の通常ファイルを1件ずつ列挙する（読み取りのみ） ]
+#   処理: [ 1: 存在しないフォルダは空として返す 2: os.walk を followlinks=False で回し、列挙の失敗を failures に集める 3: シンボリックリンクを除く 4: 実体パスを重複判定キーにして名前とサイズを返す ]
+#   引数: [ root: 数えるフォルダ, failures: 読めなかった場所の記録（列挙の失敗とファイルの失敗を追記する） ]
+#   戻り値: [ items: (重複判定キー, ファイル名, バイト数) の一覧 ]
+#   副作用: [ failures に追記する ]
+# }
+def _iter_files(root: Path, failures: list[OSError]) -> list[tuple[str, str, int]]:
+    items: list[tuple[str, str, int]] = []
+    # 集計先が無いのは読み取りの失敗ではないため、記録しない
+    if not root.exists():
+        return items
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False, onerror=failures.append):
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            # リンク先の容量を数えると別の場所を読んでしまうため、リンクは無視する
+            if os.path.islink(path):
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError as error:
+                # 読めないファイルは容量に入らないため、不完全として記録する
+                failures.append(error)
+                continue
+            # 実体パスで比べ、同じファイルの二重計上を防ぐ
+            key = os.path.normcase(os.path.realpath(path))
+            items.append((key, name, size))
+    return items
+
+
+# {
+#   責務: [ collect_usage_report: 4行の容量を1回の観測で数え、保存先の状態と読取り失敗を返す（読み取りのみ） ]
+#   処理: [ 1: 保存先の存在を1回だけ確かめる 2: 保存先を先に数え、失敗の記録と途中経過に分ける 3: 作品と画像・モデルは未計上のファイルだけを数える 4: 列挙の失敗があれば incomplete を立てる ]
+#   引数: [ project_root: リポジトリ直下, teacher_out: 教師データの保存先（未設定はNone） ]
+#   戻り値: [ report: UsageReport（usage・teacher_exists・incomplete） ]
+#   副作用: [ なし（ファイルは読むが変更しない） ]
+#   補足: [ 同じファイルは1回だけ数える。保存先が作品フォルダの中にある時は、保存先の分を途中経過として数え、作品と画像からは除く。途中経過の意味（保存先の合計から失敗の記録を引いた値）は従来どおり ]
+# }
+def collect_usage_report(project_root: Path, teacher_out: Path | None) -> UsageReport:
+    usage: dict[str, int] = {LABEL_WORKS: 0, LABEL_MODELS: 0, LABEL_PROGRESS: 0, LABEL_FAILED: 0}
+    failures: list[OSError] = []
+    # 存在の観測は1回だけにし、状態行にも同じ結果を使う
+    teacher_exists = None if teacher_out is None else teacher_out.is_dir()
+    counted: set[str] = set()
+    if teacher_exists:
+        for key, name, size in _iter_files(teacher_out, failures):
+            if key in counted:
+                continue
+            counted.add(key)
+            if name == FAILED_FILE:
+                usage[LABEL_FAILED] += size
+            else:
+                usage[LABEL_PROGRESS] += size
+    for label, names in ((LABEL_WORKS, WORKS_DIRS), (LABEL_MODELS, MODEL_DIRS)):
+        for name in names:
+            for key, _file_name, size in _iter_files(project_root / name, failures):
+                if key in counted:
+                    continue
+                counted.add(key)
+                usage[label] += size
+    return UsageReport(usage=usage, teacher_exists=teacher_exists, incomplete=bool(failures))
+
+
+# {
+#   責務: [ collect_usage: 4行の容量の辞書だけを返す（collect_usage_report の薄い包み） ]
+#   処理: [ 1: collect_usage_report で数える 2: usage だけを返す ]
 #   引数: [ project_root: リポジトリ直下, teacher_out: 教師データの保存先（未設定はNone） ]
 #   戻り値: [ usage: 表示名→バイト数の辞書 ]
 #   副作用: [ なし（ファイルは読むが変更しない） ]
-#   補足: [ 集計先のフォルダは重ならない前提で数える。重なる設定では二重に数える ]
 # }
 def collect_usage(project_root: Path, teacher_out: Path | None) -> dict[str, int]:
-    usage: dict[str, int] = {LABEL_WORKS: 0, LABEL_MODELS: 0, LABEL_PROGRESS: 0, LABEL_FAILED: 0}
-    for name in WORKS_DIRS:
-        usage[LABEL_WORKS] += folder_usage(project_root / name)["bytes"]
-    for name in MODEL_DIRS:
-        usage[LABEL_MODELS] += folder_usage(project_root / name)["bytes"]
-    if teacher_out is not None and teacher_out.is_dir():
-        # 生存確認は使わず、失敗の記録だけを集める（ロックは候補にしない）
-        failed = sum(
-            c["bytes"]
-            for c in find_candidates(teacher_out, lambda _pid: True)
-            if c["kind"] == "failed_record"
-        )
-        usage[LABEL_FAILED] = failed
-        usage[LABEL_PROGRESS] = max(folder_usage(teacher_out)["bytes"] - failed, 0)
-    return usage
+    return collect_usage_report(project_root, teacher_out).usage
+
+
+# {
+#   責務: [ status_text: 状態行の文字を、保存先の状態と読取り失敗から作る（純粋関数） ]
+#   処理: [ 1: 保存先が無ければ「0 Bとして数えました」を入れる 2: 読めない場所があれば不完全の注記を入れる 3: 何も無ければ通常の注記を返す ]
+#   引数: [ report: collect_usage_report の結果 ]
+#   戻り値: [ text: 状態行の文字 ]
+# }
+def status_text(report: UsageReport) -> str:
+    parts: list[str] = []
+    if report.teacher_exists is False:
+        parts.append(MISSING_DIR_STATUS)
+    if report.incomplete:
+        parts.append(INCOMPLETE_STATUS)
+    return " / ".join(parts) if parts else COUNTED_STATUS
 
 
 # {
@@ -204,20 +281,17 @@ class StoragePanel(ttk.Frame):
 
     # {
     #   責務: [ refresh: 容量を数え直して画面の値を書き換える ]
-    #   処理: [ 1: 入力欄の保存先で collect_usage により数える 2: build_rows で行の文字を作る 3: 行と合計を書き換える 4: 保存先が無ければ注記を出す ]
+    #   処理: [ 1: 入力欄の保存先で collect_usage_report により1回の観測で数える 2: build_rows で行の文字を作る 3: 行と合計を書き換える 4: status_text で状態行を書く ]
     #   引数: [ なし ]
     #   戻り値: [ なし ]
     #   副作用: [ 画面の表示を変える。ファイルは変更しない ]
     # }
     def refresh(self) -> None:
         teacher = self.teacher_dir()
-        usage = collect_usage(self.project_root, teacher)
-        for row in build_rows(usage, teacher_set=teacher is not None):
+        report = collect_usage_report(self.project_root, teacher)
+        for row in build_rows(report.usage, teacher_set=teacher is not None):
             size, note = self.labels[row.label]
             size.config(text=row.size_text)
             note.config(text=row.note)
-        self.total.config(text=total_text(usage))
-        if teacher is not None and not teacher.is_dir():
-            self.status.config(text=MISSING_DIR_STATUS)
-        else:
-            self.status.config(text=COUNTED_STATUS)
+        self.total.config(text=total_text(report.usage))
+        self.status.config(text=status_text(report))

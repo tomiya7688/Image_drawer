@@ -1,11 +1,13 @@
 """保存容量パネルのテスト。純粋関数はTkを使わず、画面の構築だけ表示環境が無ければ飛ばす。"""
 
+import os
 import tkinter as tk
 from pathlib import Path
 
 import pytest
 
 from image_drawer.gui.storage_panel import (
+    INCOMPLETE_STATUS,
     LABEL_FAILED,
     LABEL_MODELS,
     LABEL_PROGRESS,
@@ -14,6 +16,8 @@ from image_drawer.gui.storage_panel import (
     StoragePanel,
     build_rows,
     collect_usage,
+    collect_usage_report,
+    status_text,
     teacher_dir_from_text,
     total_bytes,
     total_text,
@@ -224,3 +228,72 @@ def test_panel_teacher_dir_reflects_in_progress_row(tmp_path):
         assert "未設定" in panel.labels[LABEL_PROGRESS][1].cget("text")
     finally:
         root.destroy()
+
+
+# {
+#   責務: [ test_teacher_dir_inside_works_is_not_double_counted: 保存先が作品フォルダの中にあっても同じファイルを二重に数えないことを確かめる ]
+#   処理: [ 1: data の中に途中経過フォルダと画像を置く 2: 保存先を途中経過フォルダにして集計する 3: 作品・途中経過・失敗の内訳と合計を確かめる 4: 保存先を data 自体にしても合計が変わらないことを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_teacher_dir_inside_works_is_not_double_counted(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.png").write_bytes(b"x" * 100)
+    progress = data / "progress"
+    progress.mkdir()
+    (progress / "abc.json").write_bytes(b"z" * 300)
+    (progress / "failed.jsonl").write_bytes(b"f" * 40)
+
+    report = collect_usage_report(tmp_path, progress)
+    assert report.usage[LABEL_WORKS] == 100
+    assert report.usage[LABEL_PROGRESS] == 300
+    assert report.usage[LABEL_FAILED] == 40
+    assert total_bytes(report.usage) == 440
+
+    # 保存先が data 自体でも、同じファイルは1回だけ数える
+    report_same = collect_usage_report(tmp_path, data)
+    assert total_bytes(report_same.usage) == 440
+
+
+# {
+#   責務: [ test_unreadable_folder_marks_status_incomplete: 読めないフォルダがあると不完全として記録されることを確かめる ]
+#   処理: [ 1: data の列挙が失敗する os.walk を差し替える 2: 集計して incomplete を見る 3: 状態行の文字に不完全の注記が出ることと、絶対パスが出ないことを見る ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: os.walk を一時的に差し替える ]
+#   戻り値: [ なし ]
+# }
+def test_unreadable_folder_marks_status_incomplete(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.png").write_bytes(b"x" * 100)
+    real_walk = os.walk
+
+    # Windows では chmod で読取り拒否を再現できないため、列挙の失敗を発火させる
+    def fake_walk(top, *args, onerror=None, **kwargs):
+        if Path(top) == data:
+            onerror(PermissionError(13, "Permission denied", str(data / "locked")))
+            return iter(())
+        return real_walk(top, *args, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(os, "walk", fake_walk)
+    report = collect_usage_report(tmp_path, None)
+    assert report.incomplete is True
+    text = status_text(report)
+    assert INCOMPLETE_STATUS in text
+    assert str(tmp_path) not in text
+    assert "容量を数えました" not in text
+
+
+# {
+#   責務: [ test_status_text_reports_missing_and_complete: 保存先の有無と読取りの状態から状態行を作れることを確かめる ]
+#   処理: [ 1: 正常な保存先ありの報告で通常の注記を見る 2: 保存先が無い報告で0 B の注記を見る ]
+#   引数: [ なし ]
+#   戻り値: [ なし ]
+# }
+def test_status_text_reports_missing_and_complete():
+    from image_drawer.gui.storage_panel import MISSING_DIR_STATUS, UsageReport
+
+    ok = UsageReport(usage={}, teacher_exists=True, incomplete=False)
+    assert "容量を数えました" in status_text(ok)
+    missing = UsageReport(usage={}, teacher_exists=False, incomplete=False)
+    assert status_text(missing) == MISSING_DIR_STATUS
