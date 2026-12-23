@@ -33,7 +33,9 @@
 - [導入前の環境確認（preflight）](design_preflight.md)：学習・描画の前に、部品・GPU・モデル・画像フォルダを1コマンドで確かめる設計（F40）。
 - [初回の手順（最初の1枚まで）](design_getting_started.md)：利用者向け手順書の目的・構成・確認結果。手順書は[利用者向け手順書](../users/getting_started.md)（F41）。
 - [ディスク使用量の確認（storage report）](design_storage_report.md)：生成物・キャッシュ・一時ファイルの容量と、片付けてよい候補の一覧（削除はしない）（F38）。
+- [生成物と設定の書き出し（export）](design_export.md)：選んだ画像と利用者の設定を、秘密を除いて指定フォルダへ書き出し、SHA-256のマニフェストを付ける（F17）。
 - [作業単位の進め方](design_unit_of_work.md)：1回の作業（選定・設計・実装・評価・PR）を目安5000行で回す手順と、`scripts/unit_gate.py`の確認。
+- [利用条件の表示（F47）](design_terms.md)：利用条件とモデルのライセンスを利用者が文書で確認できる設計。利用者向けの本文は [利用条件](../users/terms.md)。
 - [外部通信がないことの確認](design_offline_check.md)：通信しうるimportと呼び出しをソースから一覧し、許可リストと照合する検査（F43）。
 - [入口文書の分割手順](doc_split_procedure.md)：AGENTS.md などが上限を超えた時に、情報を消さずに子文書へ移す手順。
 - [品質と導線の見直し](design_quality_review.md)：現状の手抜き箇所、学習・推論ユーザーの導線、直す順序（最新）。
