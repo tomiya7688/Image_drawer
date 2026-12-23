@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -38,6 +39,7 @@ from image_drawer.inference.cli import default_policies
 from image_drawer.inference.png import encode_png_rgba
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
 from image_drawer.inference.session import DEFAULT_SIDE, DrawRequest
+from image_drawer.storage.report import auto_cleanup
 
 STATUS_LABEL = {
     "unreached": "未到達", "in_progress": "進行中", "done": "完了",
@@ -418,7 +420,50 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
     return replay
 
 
-def run(open_path: str | None = None) -> int:
+# {
+#   責務: [ _start_auto_cleanup: 保存先が指定されていれば、途中で止まった作業の残りを裏で1回片付ける ]
+#   処理: [ 1: 保存先が未指定なら何もしない 2: 別スレッドで auto_cleanup を1回呼ぶ 3: 失敗はログに1行だけ残す ]
+#   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
+#   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
+#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
+#   補足: [ 保存先の中をすべてたどるため画面とは別のスレッドで行う。ログにパスやPIDは出さない ]
+# }
+def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
+    if teacher_out is None:
+        return None
+    logger = logging.getLogger(__name__)
+
+    # {
+    #   責務: [ work: 片付けを実行し、失敗をログに残す ]
+    #   処理: [ 1: auto_cleanup を呼ぶ 2: 失敗の件数か例外の種類を1行で書く ]
+    #   引数: [ なし ]
+    #   戻り値: [ なし ]
+    # }
+    def work() -> None:
+        try:
+            errors = auto_cleanup(teacher_out)["errors"]
+        except Exception as error:  # 片付けの失敗で画面を止めない
+            logger.warning("自動の片付けに失敗しました: %s", type(error).__name__)
+            return
+        if errors:
+            logger.warning("自動の片付けで失敗がありました: %d件", errors)
+
+    thread = threading.Thread(target=work, name="storage-auto-cleanup", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as error:
+        logger.warning("自動の片付けを開始できません: %s", type(error).__name__)
+        return None
+    return thread
+
+
+# {
+#   責務: [ run: ウィンドウを開き、閉じるまで画面を動かす ]
+#   処理: [ 1: ウィンドウを作る 2: 画面を組み立てる 3: 指定があれば開く 4: 保存先の指定があれば自動の片付けを始める 5: 画面を動かす ]
+#   引数: [ open_path: 起動時に開くファイル, teacher_out: 教師データの保存先（未指定なら片付けない） ]
+#   戻り値: [ code: 終了コード。画面を開けなければ2 ]
+# }
+def run(open_path: str | None = None, teacher_out: Path | None = None) -> int:
     try:
         root = tk.Tk()
     except tk.TclError as error:
@@ -427,5 +472,6 @@ def run(open_path: str | None = None) -> int:
     view = build_main_window(root)
     if open_path:
         view.open_path(open_path)
+    _start_auto_cleanup(teacher_out)
     root.mainloop()
     return 0
