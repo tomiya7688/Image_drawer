@@ -250,6 +250,11 @@ class GenerationView(ttk.Frame):
         ids = [entry["policy_id"] for entry in controller.policies.describe()]
         self.policy = tk.StringVar(value=ids[0] if ids else "")
         ttk.Combobox(row, textvariable=self.policy, values=ids, state="readonly").pack(side="left")
+        # 利用者がオンにした時だけ、生成したPNGにAI生成の印を入れる（既定はオフ）
+        self.ai_mark = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self, text="AI生成の印を入れる（既定はオフ）", variable=self.ai_mark).pack(
+            anchor="w"
+        )
         buttons = ttk.Frame(self)
         buttons.pack(fill="x")
         ttk.Button(buttons, text="生成", command=self.generate).pack(side="left")
@@ -272,7 +277,10 @@ class GenerationView(ttk.Frame):
         except (ValueError, PolicyError) as error:
             self.status.config(text=f"実行できません: {error}")
             return
-        if self.controller.start(request, Path(self.entries["out_dir"].get())):
+        started = self.controller.start(
+            request, Path(self.entries["out_dir"].get()), ai_mark=self.ai_mark.get()
+        )
+        if started:
             self.after(POLL_INTERVAL_MS, self._poll)
 
     def _poll(self) -> None:

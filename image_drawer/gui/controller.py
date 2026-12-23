@@ -74,9 +74,22 @@ class GenerationController:
 
     # {
     #   責務: [ start: 生成を開始する。Generating中は何もしない ]
+    #   引数: [
+    #     request: 生成条件,
+    #     out_dir: 保存先,
+    #     overwrite: 既存の出力を上書きするか（既定はしない）,
+    #     ai_mark: 利用者がAI生成の印を選んだか（既定はオフ。真のときだけimage.pngに印を入れる）
+    #   ]
     #   戻り値: [ started: 開始したか ]
     # }
-    def start(self, request: DrawRequest, out_dir: Path, *, overwrite: bool = False) -> bool:
+    def start(
+        self,
+        request: DrawRequest,
+        out_dir: Path,
+        *,
+        overwrite: bool = False,
+        ai_mark: bool = False,
+    ) -> bool:
         if isinstance(self.state, Generating):
             return False
         self._cancel = threading.Event()
@@ -84,13 +97,19 @@ class GenerationController:
         self.state = Generating()
         self._thread = threading.Thread(
             target=self._work,
-            args=(request, Path(out_dir), overwrite, self._cancel, self._messages),
+            args=(request, Path(out_dir), overwrite, ai_mark, self._cancel, self._messages),
             daemon=True,
         )
         self._thread.start()
         return True
 
-    def _work(self, request, out_dir, overwrite, cancel, messages) -> None:
+    # {
+    #   責務: [ _work: 別スレッドで生成して保存し、結果または失敗をキューへ送る ]
+    #   引数: [ request: 生成条件, out_dir: 保存先, overwrite: 上書きするか, ai_mark: AI生成の印を入れるか,
+    #     cancel: 停止要求のイベント, messages: 画面へ送る通知キュー ]
+    #   戻り値: [ ]
+    # }
+    def _work(self, request, out_dir, overwrite, ai_mark, cancel, messages) -> None:
         def on_progress(result, controller) -> None:
             if result.accepted:
                 messages.put(("progress", controller.accepted_action_count, controller.stage_id))
@@ -98,7 +117,8 @@ class GenerationController:
         try:
             check_out_dir(out_dir, overwrite)
             outcome = self.service(request, self.policies, cancel=cancel, on_progress=on_progress)
-            written = write_outcome(outcome, out_dir, overwrite=overwrite)
+            # 印は利用者の選択だけで入れる。既定の False では従来どおり印を入れない
+            written = write_outcome(outcome, out_dir, overwrite=overwrite, ai_mark=ai_mark)
         except FAILURES as error:
             messages.put(("failed", str(error)))
         except Exception as error:  # 想定外でもワーカーを黙って死なせず、失敗として通知する
