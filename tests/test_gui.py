@@ -36,6 +36,8 @@ def test_run_starts_auto_cleanup(monkeypatch, tmp_path, fails):
     monkeypatch.setattr(app.tk, "Tk", lambda: SimpleNamespace(mainloop=lambda: None))
     monkeypatch.setattr(app, "build_main_window", lambda root: None)
     monkeypatch.setattr(app, "auto_cleanup", cleanup)
+    # 実際の設定ファイルを読まないよう、存在しない場所へ向ける
+    monkeypatch.setattr(app.gui_settings, "SETTINGS_PATH", tmp_path / "none.json")
     monkeypatch.setattr(app, "_start_auto_cleanup", lambda out: threads.append(start(out)))
 
     assert app.run(teacher_out=tmp_path) == 0

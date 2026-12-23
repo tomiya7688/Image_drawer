@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+from image_drawer.gui import settings as gui_settings
 from image_drawer.gui.controller import (
     GenerationComplete,
     GenerationController,
@@ -383,7 +385,7 @@ class DatasetView(ttk.Frame):
 
 # {
 #   責務: [ _teacher_tab_frame: 教師描画タブを作る。依存(numpy等)が無い時はNoneを返し、理由をログに出す ]
-#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ画面を作る ]
+#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ保存先を覚える設定をつないで画面を作る ]
 #   引数: [ tabs: タブを置くNotebook ]
 #   戻り値: [ frame: 教師描画タブの枠。無効ならNone ]
 #   副作用: [ 無効時はログへ警告を書く ]
@@ -394,7 +396,10 @@ def _teacher_tab_frame(tabs: ttk.Notebook) -> ttk.Frame | None:
     except ImportError as error:
         logging.getLogger(__name__).warning("教師描画タブを無効にしました: %s", error)
         return None
-    return TeacherBuildView(tabs, TeacherBuildModel()).frame
+    model = TeacherBuildModel(
+        remember=lambda out: gui_settings.save_teacher_out(gui_settings.SETTINGS_PATH, out)
+    )
+    return TeacherBuildView(tabs, model).frame
 
 
 # {
@@ -421,15 +426,15 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
 
 
 # {
-#   責務: [ _start_auto_cleanup: 保存先が指定されていれば、途中で止まった作業の残りを裏で1回片付ける ]
-#   処理: [ 1: 保存先が未指定なら何もしない 2: 別スレッドで auto_cleanup を1回呼ぶ 3: 失敗はログに1行だけ残す ]
+#   責務: [ _start_auto_cleanup: 保存先のフォルダがあれば、途中で止まった作業の残りを裏で1回片付ける ]
+#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 別スレッドで auto_cleanup を1回呼ぶ 3: 失敗はログに1行だけ残す ]
 #   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
 #   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
 #   補足: [ 保存先の中をすべてたどるため画面とは別のスレッドで行う。ログにパスやPIDは出さない ]
 # }
 def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
-    if teacher_out is None:
+    if teacher_out is None or not os.path.isdir(teacher_out):
         return None
     logger = logging.getLogger(__name__)
 
@@ -459,8 +464,8 @@ def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
 
 # {
 #   責務: [ run: ウィンドウを開き、閉じるまで画面を動かす ]
-#   処理: [ 1: ウィンドウを作る 2: 画面を組み立てる 3: 指定があれば開く 4: 保存先の指定があれば自動の片付けを始める 5: 画面を動かす ]
-#   引数: [ open_path: 起動時に開くファイル, teacher_out: 教師データの保存先（未指定なら片付けない） ]
+#   処理: [ 1: ウィンドウを作る 2: 画面を組み立てる 3: 指定があれば開く 4: 保存先の指定が無ければ設定から読み、フォルダがあれば自動の片付けを始める 5: 画面を動かす ]
+#   引数: [ open_path: 起動時に開くファイル, teacher_out: 教師データの保存先（未指定なら設定に覚えた保存先） ]
 #   戻り値: [ code: 終了コード。画面を開けなければ2 ]
 # }
 def run(open_path: str | None = None, teacher_out: Path | None = None) -> int:
@@ -472,6 +477,8 @@ def run(open_path: str | None = None, teacher_out: Path | None = None) -> int:
     view = build_main_window(root)
     if open_path:
         view.open_path(open_path)
+    if teacher_out is None:
+        teacher_out = gui_settings.load_teacher_out(gui_settings.SETTINGS_PATH)
     _start_auto_cleanup(teacher_out)
     root.mainloop()
     return 0
