@@ -119,16 +119,28 @@ class UsageReport:
 
 
 # {
+#   責務: [ _real_key: パスの実体を比べるための重複判定キーを返す（純粋関数） ]
+#   処理: [ 1: realpath で実体パスにする 2: 大文字小文字を正規化する ]
+#   引数: [ path: 対象のパス ]
+#   戻り値: [ key: 比較用の文字列 ]
+# }
+def _real_key(path: Path | str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+# {
 #   責務: [ _iter_files: フォルダ配下の通常ファイルを1件ずつ列挙する（読み取りのみ） ]
-#   処理: [ 1: 存在しないフォルダは空として返す 2: os.walk を followlinks=False で回し、列挙の失敗を failures に集める 3: シンボリックリンクを除く 4: 実体パスを重複判定キーにして名前とサイズを返す ]
-#   引数: [ root: 数えるフォルダ, failures: 読めなかった場所の記録（列挙の失敗とファイルの失敗を追記する） ]
+#   処理: [ 1: root_missing_ok が真で無いフォルダは空として返す 2: os.walk を followlinks=False で回し、列挙の失敗を failures に集める 3: シンボリックリンクを除く 4: 実体パスの重複判定キーと名前とサイズを返す ]
+#   引数: [ root: 数えるフォルダ, failures: 読めなかった場所の記録（追記する）, root_missing_ok: 無いことを正常として扱うか（作品・モデルはTrue、保存先はFalse） ]
 #   戻り値: [ items: (重複判定キー, ファイル名, バイト数) の一覧 ]
 #   副作用: [ failures に追記する ]
 # }
-def _iter_files(root: Path, failures: list[OSError]) -> list[tuple[str, str, int]]:
+def _iter_files(
+    root: Path, failures: list[OSError], root_missing_ok: bool
+) -> list[tuple[str, str, int]]:
     items: list[tuple[str, str, int]] = []
-    # 集計先が無いのは読み取りの失敗ではないため、記録しない
-    if not root.exists():
+    # 作品・モデルの集計先が無いのは正常（0 B）。保存先は存在を確かめ済みなので、消えた場合は列挙の失敗として記録する
+    if root_missing_ok and not root.exists():
         return items
     for dirpath, _dirnames, filenames in os.walk(root, followlinks=False, onerror=failures.append):
         for name in filenames:
@@ -142,42 +154,70 @@ def _iter_files(root: Path, failures: list[OSError]) -> list[tuple[str, str, int
                 # 読めないファイルは容量に入らないため、不完全として記録する
                 failures.append(error)
                 continue
-            # 実体パスで比べ、同じファイルの二重計上を防ぐ
-            key = os.path.normcase(os.path.realpath(path))
-            items.append((key, name, size))
+            items.append((_real_key(path), name, size))
     return items
 
 
 # {
+#   責務: [ _owner_of: ファイルを数える集計先（最も深いフォルダ）の種類を返す（純粋関数） ]
+#   処理: [ 1: ファイルのキーを含む集計先をすべて候補にする 2: 深さが最も大きい集計先を選ぶ 3: 同じ深さなら作品・モデルを優先する（保存先と同じフォルダの中身は作品として数える） ]
+#   引数: [ key: ファイルの重複判定キー, roots: (フォルダのキー, 種類, 同深さの優先度) の一覧 ]
+#   戻り値: [ kind: 選ばれた集計先の種類（保存先は "teacher"） ]
+# }
+def _owner_of(key: str, roots: list[tuple[str, str, int]]) -> str:
+    best_rank: tuple[int, int] | None = None
+    best_kind = ""
+    for root_key, kind, priority in roots:
+        if key == root_key or key.startswith(os.path.join(root_key, "")):
+            rank = (len(root_key), priority)
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best_kind = kind
+    return best_kind
+
+
+# 保存先の集計先の種類（_owner_of で使う内部の名前）
+TEACHER_KIND = "teacher"
+
+
+# {
 #   責務: [ collect_usage_report: 4行の容量を1回の観測で数え、保存先の状態と読取り失敗を返す（読み取りのみ） ]
-#   処理: [ 1: 保存先の存在を1回だけ確かめる 2: 保存先を先に数え、失敗の記録と途中経過に分ける 3: 作品と画像・モデルは未計上のファイルだけを数える 4: 列挙の失敗があれば incomplete を立てる ]
+#   処理: [ 1: 保存先の存在を1回だけ確かめる 2: 集計先（保存先・作品・モデル）のフォルダを列挙する 3: 同じファイルは1回だけ、最も深い集計先に割り当てて数える 4: 保存先の中は失敗の記録と途中経過に分ける 5: 列挙の失敗があれば incomplete を立てる ]
 #   引数: [ project_root: リポジトリ直下, teacher_out: 教師データの保存先（未設定はNone） ]
 #   戻り値: [ report: UsageReport（usage・teacher_exists・incomplete） ]
 #   副作用: [ なし（ファイルは読むが変更しない） ]
-#   補足: [ 同じファイルは1回だけ数える。保存先が作品フォルダの中にある時は、保存先の分を途中経過として数え、作品と画像からは除く。途中経過の意味（保存先の合計から失敗の記録を引いた値）は従来どおり ]
+#   補足: [ 保存先が作品フォルダの中にあれば、その中身は途中経過として数え、作品と画像からは除く。作品フォルダが保存先の中にあれば、作品の中身は作品として数える。保存先と作品が同じフォルダなら作品として数える。途中経過の意味（保存先の合計から失敗の記録を引いた値）は従来どおり ]
 # }
 def collect_usage_report(project_root: Path, teacher_out: Path | None) -> UsageReport:
     usage: dict[str, int] = {LABEL_WORKS: 0, LABEL_MODELS: 0, LABEL_PROGRESS: 0, LABEL_FAILED: 0}
     failures: list[OSError] = []
     # 存在の観測は1回だけにし、状態行にも同じ結果を使う
     teacher_exists = None if teacher_out is None else teacher_out.is_dir()
+    # 集計先の一覧: (フォルダのキー, 種類, 同深さの優先度)。作品・モデルは保存先と同深さなら優先する
+    roots: list[tuple[str, str, int]] = []
+    # 列挙する集計先: (フォルダ, 無いことを許すか)
+    targets: list[tuple[Path, bool]] = []
+    if teacher_out is not None and teacher_exists:
+        roots.append((_real_key(teacher_out), TEACHER_KIND, 0))
+        targets.append((teacher_out, False))
+    for name in WORKS_DIRS:
+        roots.append((_real_key(project_root / name), LABEL_WORKS, 1))
+        targets.append((project_root / name, True))
+    for name in MODEL_DIRS:
+        roots.append((_real_key(project_root / name), LABEL_MODELS, 1))
+        targets.append((project_root / name, True))
     counted: set[str] = set()
-    if teacher_exists:
-        for key, name, size in _iter_files(teacher_out, failures):
+    for folder, missing_ok in targets:
+        for key, name, size in _iter_files(folder, failures, missing_ok):
             if key in counted:
                 continue
             counted.add(key)
-            if name == FAILED_FILE:
-                usage[LABEL_FAILED] += size
+            kind = _owner_of(key, roots)
+            if kind == TEACHER_KIND:
+                label = LABEL_FAILED if name == FAILED_FILE else LABEL_PROGRESS
             else:
-                usage[LABEL_PROGRESS] += size
-    for label, names in ((LABEL_WORKS, WORKS_DIRS), (LABEL_MODELS, MODEL_DIRS)):
-        for name in names:
-            for key, _file_name, size in _iter_files(project_root / name, failures):
-                if key in counted:
-                    continue
-                counted.add(key)
-                usage[label] += size
+                label = kind
+            usage[label] += size
     return UsageReport(usage=usage, teacher_exists=teacher_exists, incomplete=bool(failures))
 
 

@@ -251,9 +251,34 @@ def test_teacher_dir_inside_works_is_not_double_counted(tmp_path):
     assert report.usage[LABEL_FAILED] == 40
     assert total_bytes(report.usage) == 440
 
-    # 保存先が data 自体でも、同じファイルは1回だけ数える
+    # 保存先が data 自体（同じフォルダ）の時は、中身を作品として1回だけ数える
     report_same = collect_usage_report(tmp_path, data)
     assert total_bytes(report_same.usage) == 440
+    assert report_same.usage[LABEL_WORKS] == 440
+    assert report_same.usage[LABEL_PROGRESS] == 0
+
+
+# {
+#   責務: [ test_teacher_dir_outside_works_keeps_breakdown: 保存先が作品フォルダを含む外側にあっても、作品・モデルの内訳が保たれることを確かめる ]
+#   処理: [ 1: data と models と保存先の直下に別のファイルを置く 2: 保存先をプロジェクト直下にして集計する 3: 作品・モデル・途中経過の内訳を確かめる 4: 合計が重複しないことを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_teacher_dir_outside_works_keeps_breakdown(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.png").write_bytes(b"x" * 100)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "m.bin").write_bytes(b"y" * 200)
+    (tmp_path / "other.txt").write_bytes(b"o" * 50)
+
+    report = collect_usage_report(tmp_path, tmp_path)
+    assert report.usage[LABEL_WORKS] == 100
+    assert report.usage[LABEL_MODELS] == 200
+    assert report.usage[LABEL_PROGRESS] == 50
+    assert report.usage[LABEL_FAILED] == 0
+    assert total_bytes(report.usage) == 350
 
 
 # {
