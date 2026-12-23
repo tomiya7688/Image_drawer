@@ -21,7 +21,7 @@
 | 推論CLIの `image.png` と `frame_<段階>.png`（`inference/cli.py` の `_draw` と `_replay`） | 付けない | `--ai-mark` | 利用者の選択で付ける（2026-12-18 ユーザー指示） |
 | 推論結果の保存 `write_outcome`（`inference/artifacts.py`）の `image.png` | 付けない | 引数 `ai_mark=True` | 生成物の本体。CLIの `--ai-mark` はこの引数へ渡す |
 | 描画ステップ（`steps/draw_episode.py`）の `image.png` | 付けない | `register_drawing_steps(..., ai_mark=True)` または `DrawEpisodeStep(..., ai_mark=True)` | パイプラインの生成物 |
-| GUIの保存・画面表示（`gui/controller.py` の `write_outcome` 呼出し、`gui/app.py` の `_draw_canvas`） | 付けない | GUIには選択肢がない（未対応） | 2026-12-18時点でGUIから指定できない。GUIの保存を変えるのは別作業 |
+| GUIの生成（`gui/app.py` の生成画面、`gui/controller.py` の `GenerationController.start`） | 既定は付けない | 画面のチェック「AI生成の印を入れる（既定はオフ）」で選ぶ。オンの時だけ `ai_mark` を渡す | 利用者が選んだ時だけ印を入れる |
 | 学習データの書き出し（`dataset/png_encode.py`、`dataset/egress.py`） | 付けない | 対象外 | 学習用の画像であり、生成結果の表示ではない。メタデータを持たない方針を維持する |
 | 利用者が登録した写真・参照画像 | 付けない | 対象外 | 生成物ではない |
 
@@ -95,5 +95,5 @@ Description\0AI-generated image. Tool: Image Drawer. Policy: AI Generated Mark v
 ## 10. 未決事項
 
 - C2PA（Content Credentials）などの電子署名付きの来歴情報の採用は未決。署名鍵の管理が必要なため、今回は対象外。
-- GUIから印を選ぶ操作は未対応。GUIの保存機能（画像の書き出し）を作る時に、利用者の選択を `ai_mark` 引数へ渡すこと。
+- GUIでは生成画面のチェックで印を選べる。既定はオフで、チェックを入れた時だけ `ai_mark=True` を `GenerationController.start` に渡す。
 - 利用者向けの表示文言（日本語）は未決。本文書の英語の値は機械可読な固定文字列として扱う。

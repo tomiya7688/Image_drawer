@@ -519,3 +519,70 @@ def test_tk_play_is_cancelled_on_reload_and_error_resets_the_view(tmp_path: Path
         root.destroy()
         view = None
         gc.collect()
+
+
+# --- F48: AI生成の印（GUIで利用者が選んだ時だけ入れる） ---
+
+
+# {
+#   責務: [ test_gui_generation_ai_mark_is_off_by_default_and_on_when_chosen: 印の既定はオフで、ai_mark=Trueの時だけimage.pngに印が入ることを確かめる ]
+#   処理: [ 既定(ai_mark省略)とai_mark=Trueでそれぞれ生成し、image.pngに印の文字列があるかを比べる ]
+#   引数: [ tmp_path: 一時ディレクトリ ]
+#   戻り値: [ ]
+# }
+def test_gui_generation_ai_mark_is_off_by_default_and_on_when_chosen(tmp_path: Path) -> None:
+    from image_drawer.gui.controller import GenerationComplete
+    from image_drawer.inference.png import AI_MARK_TEXT
+
+    controller = make_generation(tmp_path)
+    controller.start(request_for(), tmp_path / "plain")
+    controller.wait(10)
+    assert isinstance(controller.poll(), GenerationComplete)
+    assert AI_MARK_TEXT not in (tmp_path / "plain" / "image.png").read_bytes()
+    controller.reset()
+
+    controller.start(request_for(), tmp_path / "marked", ai_mark=True)
+    controller.wait(10)
+    assert isinstance(controller.poll(), GenerationComplete)
+    assert AI_MARK_TEXT in (tmp_path / "marked" / "image.png").read_bytes()
+
+
+# {
+#   責務: [ test_generation_view_checkbox_is_off_by_default_and_passed_on_generate: 画面のチェックの既定はオフで、生成時にその値がcontrollerへ渡ることを確かめる ]
+#   処理: [ 記録用のcontrollerを渡して、既定の生成とチェックをオンにした生成のai_markを比べる ]
+#   引数: [ tmp_path: 一時ディレクトリ ]
+#   戻り値: [ ]
+# }
+def test_generation_view_checkbox_is_off_by_default_and_passed_on_generate(tmp_path: Path) -> None:
+    import gc
+
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"表示が使えないためSKIP（成功ではありません）: {error}")
+    root.withdraw()
+    calls: list[dict] = []
+
+    class RecordingController:
+        policies = scripted_registry()
+
+        def start(self, request, out_dir, **kwargs):
+            calls.append(kwargs)
+            return False  # 実際の生成はしない
+
+        def stop(self):
+            pass
+
+    try:
+        from image_drawer.gui.app import GenerationView
+
+        view = GenerationView(root, RecordingController(), replay=None)
+        assert view.ai_mark.get() is False
+        view.generate()
+        view.ai_mark.set(True)
+        view.generate()
+        assert calls == [{"ai_mark": False}, {"ai_mark": True}]
+    finally:
+        root.destroy()
+        gc.collect()
