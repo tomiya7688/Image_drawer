@@ -299,3 +299,24 @@ def test_target_without_identity_is_not_deleted(tmp_path: Path) -> None:
 
     assert target_file.exists()
     assert result["deleted"] == []
+
+
+# {
+#   責務: [ test_excluded_file_is_kept: 除外に渡した古い.tmpは残り、他の古い.tmpは消えることを確かめる ]
+#   処理: [ 1: 古い.tmpを2つ作る 2: 一方を別の表記で除外に渡して auto_cleanup を実行する 3: 除外した方だけ残ることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_excluded_file_is_kept(tmp_path: Path) -> None:
+    listing = tmp_path / "list.tmp"
+    other = tmp_path / "other.tmp"
+    _write(listing, b"a.png", mtime=OLD)
+    _write(other, b"partial", mtime=OLD)
+    # 途中に ".." を含む表記でも、実体が同じなら除外されることを確かめる
+    spelled = tmp_path / "sub" / ".." / "list.tmp"
+
+    result = auto_cleanup(tmp_path, pid_alive=lambda pid: False, now=NOW, exclude=(spelled,))
+
+    assert listing.exists()
+    assert not other.exists()
+    assert len(result["deleted"]) == 1

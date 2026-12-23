@@ -12,7 +12,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 # 教師描画の失敗記録ファイル名（build.py の FAILED_FILE と同じ値）
 FAILED_FILE = "failed.jsonl"
@@ -256,22 +256,27 @@ def _lstat_identity(path: Path) -> tuple | None:
 
 # {
 #   責務: [ collect_auto_targets: 自動で消してよい候補（途中の.tmpと停止したロック）だけを集め、確認時点の識別子を付ける ]
-#   処理: [ 1: find_candidates で候補を列挙する 2: 消す直前と同じ条件（60分・PIDの生死）で確かめる 3: 条件を満たした候補に _lstat_identity の識別子を identity として付ける ]
-#   引数: [ root: 調べるフォルダ, pid_alive: PIDの生死を返す関数（省略時は標準ライブラリ）, now: 現在時刻（UNIX秒、省略時は今）]
+#   処理: [ 1: find_candidates で候補を列挙する 2: exclude と実体が同じ候補を外す 3: 消す直前と同じ条件（60分・PIDの生死）で確かめる 4: 条件を満たした候補に _lstat_identity の識別子を identity として付ける ]
+#   引数: [ root: 調べるフォルダ, pid_alive: PIDの生死を返す関数（省略時は標準ライブラリ）, now: 現在時刻（UNIX秒、省略時は今）, exclude: 片付けないファイルのパスの集合（省略時は空） ]
 #   戻り値: [ targets: path・kind・bytes・reason・identity を持つ辞書の一覧 ]
 #   副作用: [ なし（読み取りのみ） ]
-#   補足: [ 識別子が取れない候補（リンク・読めないもの）は含めない ]
+#   補足: [ 識別子が取れない候補（リンク・読めないもの）は含めない。exclude との比較は realpath と normcase を通した値で行う ]
 # }
 def collect_auto_targets(
     root: Path,
     pid_alive: Callable[[int], bool] | None = None,
     now: float | None = None,
+    exclude: Collection[Path] = (),
 ) -> list[dict]:
     alive = pid_alive if pid_alive is not None else _default_pid_alive
     current = time.time() if now is None else now
     targets: list[dict] = []
+    # 表記の違い（大文字小文字・区切り文字・相対指定）に左右されないよう、実体のパスで比べる
+    excluded = {os.path.normcase(os.path.realpath(item)) for item in exclude}
     for candidate in find_candidates(root, alive):
         path = Path(candidate["path"])
+        if os.path.normcase(os.path.realpath(path)) in excluded:
+            continue
         if not _still_eligible(path, candidate["kind"], alive, current):
             continue
         identity = _lstat_identity(path)
@@ -362,7 +367,7 @@ def delete_auto_targets(
 # {
 #   責務: [ auto_cleanup: 起動時に、危険のない途中ファイルと停止したロックを自動で片付ける ]
 #   処理: [ 1: 自動対象を集める 2: 条件を確かめて消し、記録する 3: 例外は捕まえて記録し、呼び出し元を止めない ]
-#   引数: [ root: 片付けるフォルダ, pid_alive: PIDの生死を返す関数（テストで注入、省略時は標準ライブラリ）, now: 現在時刻（UNIX秒、省略時は今） ]
+#   引数: [ root: 片付けるフォルダ, pid_alive: PIDの生死を返す関数（テストで注入、省略時は標準ライブラリ）, now: 現在時刻（UNIX秒、省略時は今）, exclude: 片付けないファイルのパスの集合（省略時は空） ]
 #   戻り値: [ result: deleted・skipped・errors を持つ辞書（失敗時は errors が1）]
 #   副作用: [ 自動対象のファイルを削除し、ルート直下の storage_cleanup.log に追記する ]
 #   エラー: [ 想定外の例外は握りつぶさず記録に残し、errors=1 で返す。起動は止めない ]
@@ -372,13 +377,14 @@ def auto_cleanup(
     root: Path,
     pid_alive: Callable[[int], bool] | None = None,
     now: float | None = None,
+    exclude: Collection[Path] = (),
 ) -> dict:
     current = time.time() if now is None else now
     try:
         root_path = Path(root)
         if not root_path.is_dir():
             return {"deleted": [], "skipped": 0, "errors": 0}
-        targets = collect_auto_targets(root_path, pid_alive, current)
+        targets = collect_auto_targets(root_path, pid_alive, current, exclude)
         return delete_auto_targets(root_path, targets, pid_alive, current)
     except Exception as exc:  # 起動を止めない。例外の種類だけを記録する
         _append_log(
@@ -406,7 +412,7 @@ def is_too_broad_root(root: Path, project_root: Path) -> bool:
 # {
 #   責務: [ start_cleanup_thread: 保存先のフォルダがあれば、安全規則を確かめて別スレッドで1回片付ける（起動時と教師描画の開始時の共通処理） ]
 #   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで片付けを1回呼ぶ 4: 失敗はログに1行だけ残す ]
-#   引数: [ root: 片付ける保存先（未指定はNone）, project_root: プロジェクトのルート, cleanup: 片付けの関数（省略時は呼ぶ時点の auto_cleanup） ]
+#   引数: [ root: 片付ける保存先（未指定はNone）, project_root: プロジェクトのルート, cleanup: 片付けの関数（省略時は呼ぶ時点の auto_cleanup）, exclude: 片付けないファイルのパスの集合（省略時は空。指定した時だけ片付けの関数へ渡す） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
 #   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する ]
 #   補足: [ 保存先の中をすべてたどるため呼び出し元とは別のスレッドで行う。ログにパスやPIDは出さない ]
@@ -414,7 +420,8 @@ def is_too_broad_root(root: Path, project_root: Path) -> bool:
 def start_cleanup_thread(
     root: Path | None,
     project_root: Path,
-    cleanup: Callable[[Path], dict] | None = None,
+    cleanup: Callable[..., dict] | None = None,
+    exclude: Collection[Path] = (),
 ) -> threading.Thread | None:
     if root is None or not os.path.isdir(root):
         return None
@@ -432,7 +439,8 @@ def start_cleanup_thread(
     # }
     def work() -> None:
         try:
-            errors = run_cleanup(root)["errors"]
+            options = {"exclude": exclude} if exclude else {}
+            errors = run_cleanup(root, **options)["errors"]
         except Exception as error:  # 片付けの失敗で呼び出し元を止めない
             logger.warning("自動の片付けに失敗しました: %s", type(error).__name__)
             return

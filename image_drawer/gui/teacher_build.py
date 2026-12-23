@@ -54,7 +54,7 @@ class TeacherBuildModel:
     #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
     #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない・スレッドを起動できない時はFalse（理由は last_error。実行中なら None） ]
-    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く。開始できた時は保存先の途中ファイルと止まったロックを削除する ]
+    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く。開始できた時は保存先の途中ファイルと止まったロックを削除する（選んだ一覧ファイルは除く） ]
     #   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている ]
     # }
     def start(self, list_file: Path, out: Path, side: int, workers: int) -> bool:
@@ -79,12 +79,12 @@ class TeacherBuildModel:
 
         # {
         #   責務: [ work: 途中ファイルを片付けてから、受理済みの実行を描画する ]
-        #   処理: [ 1: _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
+        #   処理: [ 1: 一覧ファイルを除外に指定して _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
         #   引数: [ なし ]
         #   戻り値: [ なし ]
         # }
         def work() -> None:
-            self._clean_output(out)
+            self._clean_output(out, list_file)
             try:
                 code = build.finish_run(handle, self.events.put)
                 self.events.put({"event": "finished", "code": code})
@@ -108,14 +108,14 @@ class TeacherBuildModel:
 
     # {
     #   責務: [ _clean_output: 保存先の途中ファイルを、起動時と同じ安全規則で片付けて終わるまで待つ ]
-    #   処理: [ 1: 共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
-    #   引数: [ out: 開始した実行の保存先 ]
+    #   処理: [ 1: list_file を除外に指定して共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
+    #   引数: [ out: 開始した実行の保存先, list_file: 片付けから外す、選んだ一覧ファイル ]
     #   戻り値: [ なし ]
     #   補足: [ 描画スレッドで描画の前に待つ。片付けが run.lock を読んでいる間に描画の終了がロックを消すと、Windowsでは消せずに残るため ]
     # }
-    def _clean_output(self, out: Path) -> None:
+    def _clean_output(self, out: Path, list_file: Path) -> None:
         try:
-            cleaner = report.start_cleanup_thread(out, PROJECT_ROOT)
+            cleaner = report.start_cleanup_thread(out, PROJECT_ROOT, exclude=(list_file,))
             if cleaner is not None:
                 cleaner.join()
         except Exception as error:  # 片付けの失敗で描画を止めない

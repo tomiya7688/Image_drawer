@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -146,10 +147,10 @@ def _record_cleanup(monkeypatch, fails: bool = False) -> list:
     # {
     #   責務: [ fake: 保存先を記録し、指定があれば例外を出す ]
     #   処理: [ 1: 記録する 2: fails なら OSError ]
-    #   引数: [ root: 片付け先 ]
+    #   引数: [ root: 片付け先, exclude: 片付けから外すパス（記録しない） ]
     #   戻り値: [ result: 失敗の無い片付け結果 ]
     # }
-    def fake(root):
+    def fake(root, exclude=()):
         calls.append(root)
         if fails:
             raise OSError("boom")
@@ -208,3 +209,25 @@ def test_model_rejected_start_does_not_clean(tmp_path, monkeypatch):
     out.mkdir()
     assert TeacherBuildModel().start(tmp_path / "missing.txt", out, SIDE, 1) is False
     assert calls == []
+
+
+# {
+#   責務: [ test_model_start_keeps_list_file_in_output: 保存先に置いた古い一覧ファイルが開始時の片付けで消えないことを確かめる ]
+#   処理: [ 1: 保存先に一覧を list.tmp として置き更新時刻を古くする 2: 開始して完了を待つ 3: 一覧が残り、他の古い.tmpが消えたことを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_model_start_keeps_list_file_in_output(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    listing = out / "list.tmp"
+    listing.write_bytes(_listing(tmp_path, 1).read_bytes())
+    other = out / "other.tmp"
+    other.write_bytes(b"partial")
+    for path in (listing, other):
+        os.utime(path, (0, 0))
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
+    assert listing.exists()
+    assert not other.exists()
