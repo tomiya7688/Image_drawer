@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -74,12 +76,30 @@ def test_failed_generation_does_not_notify(tmp_path: Path, monkeypatch: pytest.M
 
 
 # {
+#   責務: [ fake_winsound: winsound が無い環境でも通知テストを動かすため、音を鳴らさない偽の winsound を差し込む ]
+#   処理: [
+#     1: types.ModuleType("winsound") を作り、MB_OK と MessageBeep（既定は何もしない）を持たせる
+#     2: monkeypatch.setitem で sys.modules に登録し、テスト後に元へ戻す
+#   ]
+#   引数: [ monkeypatch: 差し替え用 ]
+#   戻り値: [ winsound: 差し込んだ偽モジュール ]
+#   副作用: [ sys.modules を一時的に書き換える（テスト後に戻る） ]
+# }
+def fake_winsound(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    winsound = types.ModuleType("winsound")
+    winsound.MB_OK = 0
+    winsound.MessageBeep = lambda kind: None
+    monkeypatch.setitem(sys.modules, "winsound", winsound)
+    return winsound
+
+
+# {
 #   責務: [ test_notify_completion_plays_beep_once: winsoundの完了音が1回だけ鳴ることを確かめる ]
 #   引数: [ monkeypatch: 差し替え用 ]
 #   戻り値: [ ]
 # }
 def test_notify_completion_plays_beep_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    winsound = pytest.importorskip("winsound")
+    winsound = fake_winsound(monkeypatch)
     beeps: list[int] = []
     monkeypatch.setattr(notify.sys, "platform", "win32")
     monkeypatch.setattr(winsound, "MessageBeep", lambda kind: beeps.append(kind))
@@ -93,7 +113,7 @@ def test_notify_completion_plays_beep_once(monkeypatch: pytest.MonkeyPatch) -> N
 #   戻り値: [ ]
 # }
 def test_notify_completion_respects_setting_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    winsound = pytest.importorskip("winsound")
+    winsound = fake_winsound(monkeypatch)
     beeps: list[int] = []
     monkeypatch.setattr(notify.sys, "platform", "win32")
     monkeypatch.setattr(winsound, "MessageBeep", lambda kind: beeps.append(kind))
