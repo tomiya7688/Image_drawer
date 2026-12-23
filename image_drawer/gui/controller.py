@@ -12,6 +12,7 @@ from typing import Any
 
 from image_drawer.inference.artifacts import OutputConflictError, check_out_dir, write_outcome
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
+from image_drawer.gui.notify import notify_completion
 from image_drawer.inference.session import DrawOutcome, DrawRequest, generate_episode
 
 
@@ -136,7 +137,13 @@ class GenerationController:
             self._thread.join(timeout)
 
     # {
-    #   責務: [ poll: ワーカーからの通知を取り込み、状態を更新する（画面スレッドから呼ぶ） ]
+    #   責務: [ poll: ワーカーからの通知を取り込み、状態を更新する（画面スレッドから呼ぶ）。完了へ移った時だけ完了を知らせる ]
+    #   処理: [
+    #     1: キューの通知を順に取り込む
+    #     2: done を受けたら GenerationComplete へ移し、notify_completion を1回呼ぶ（失敗は記録のみで状態を変えない）
+    #     3: Draft・Failed への移行では知らせない
+    #   ]
+    #   戻り値: [ state: 取り込み後の状態 ]
     # }
     def poll(self) -> GenerationState:
         while True:
@@ -155,8 +162,21 @@ class GenerationController:
                 trained = bool(outcome.policy["policy_trained"])
                 if written.episode_path is not None:
                     self.state = GenerationComplete(written.episode_path, trained)
+                    self._notify_done(outcome.accepted_actions)
                 else:
                     self.state = GenerationDraft(outcome.reason, written.draft_path, trained)
+
+    # {
+    #   責務: [ _notify_done: 完了を知らせる通知を1回呼ぶ。通知の失敗で状態を変えない ]
+    #   引数: [ count: 生成できた行動の件数 ]
+    #   戻り値: [ ]
+    #   エラー: [ 通知の例外は記録のみで握りつぶす ]
+    # }
+    def _notify_done(self, count: int) -> None:
+        try:
+            notify_completion(count)
+        except Exception:  # 通知は補助。完了結果を失わない
+            LOGGER.exception("完了通知で想定外の例外")
 
     # {
     #   責務: [ reset: Complete/Draft/FailedからIdleへ戻る（生成中は戻れない） ]
