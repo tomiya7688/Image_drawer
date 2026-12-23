@@ -5,13 +5,18 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from image_drawer.storage import report
 from image_drawer.teacher import build
+
+# 保存先が広すぎるかの判定に使うプロジェクトのルート
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 # {
@@ -45,11 +50,11 @@ class TeacherBuildModel:
     #   責務: [ start: 描画を開始する。実行中なら何もしない ]
     #   処理: [
     #     1: 実行中かを確かめる 2: 画像一覧を読む 3: begin_run で排他ロックと実行IDを同期で確定し、開始時の保存先を覚える
-    #     4: finish_run を別スレッドで呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す 6: 開始できた保存先を remember へ渡す
+    #     4: 別スレッドで、保存先の途中ファイルの片付けを1回終えてから finish_run を呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す 6: 開始できた保存先を remember へ渡す
     #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
     #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない・スレッドを起動できない時はFalse（理由は last_error。実行中なら None） ]
-    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く ]
+    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く。開始できた時は保存先の途中ファイルと止まったロックを削除する ]
     #   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている ]
     # }
     def start(self, list_file: Path, out: Path, side: int, workers: int) -> bool:
@@ -72,7 +77,14 @@ class TeacherBuildModel:
             self.events.put({"event": "error", "message": self.last_error})
             return False
 
+        # {
+        #   責務: [ work: 途中ファイルを片付けてから、受理済みの実行を描画する ]
+        #   処理: [ 1: _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
+        #   引数: [ なし ]
+        #   戻り値: [ なし ]
+        # }
         def work() -> None:
+            self._clean_output(out)
             try:
                 code = build.finish_run(handle, self.events.put)
                 self.events.put({"event": "finished", "code": code})
@@ -93,6 +105,23 @@ class TeacherBuildModel:
         if self.remember is not None:
             self.remember(out)
         return True
+
+    # {
+    #   責務: [ _clean_output: 保存先の途中ファイルを、起動時と同じ安全規則で片付けて終わるまで待つ ]
+    #   処理: [ 1: 共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
+    #   引数: [ out: 開始した実行の保存先 ]
+    #   戻り値: [ なし ]
+    #   補足: [ 描画スレッドで描画の前に待つ。片付けが run.lock を読んでいる間に描画の終了がロックを消すと、Windowsでは消せずに残るため ]
+    # }
+    def _clean_output(self, out: Path) -> None:
+        try:
+            cleaner = report.start_cleanup_thread(out, PROJECT_ROOT)
+            if cleaner is not None:
+                cleaner.join()
+        except Exception as error:  # 片付けの失敗で描画を止めない
+            logging.getLogger(__name__).warning(
+                "自動の片付けに失敗しました: %s", type(error).__name__
+            )
 
     # {
     #   責務: [ target_out: 停止・状態の対象の保存先を返す。実行中は開始時の保存先、そうでなければ指定の保存先 ]

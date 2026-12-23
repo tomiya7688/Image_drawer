@@ -6,8 +6,10 @@
 """
 
 import datetime
+import logging
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 from collections.abc import Callable
@@ -399,3 +401,48 @@ def is_too_broad_root(root: Path, project_root: Path) -> bool:
     except (OSError, RuntimeError, ValueError):
         return True
     return resolved == resolved.parent or project.is_relative_to(resolved)
+
+
+# {
+#   責務: [ start_cleanup_thread: 保存先のフォルダがあれば、安全規則を確かめて別スレッドで1回片付ける（起動時と教師描画の開始時の共通処理） ]
+#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで片付けを1回呼ぶ 4: 失敗はログに1行だけ残す ]
+#   引数: [ root: 片付ける保存先（未指定はNone）, project_root: プロジェクトのルート, cleanup: 片付けの関数（省略時は呼ぶ時点の auto_cleanup） ]
+#   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
+#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する ]
+#   補足: [ 保存先の中をすべてたどるため呼び出し元とは別のスレッドで行う。ログにパスやPIDは出さない ]
+# }
+def start_cleanup_thread(
+    root: Path | None,
+    project_root: Path,
+    cleanup: Callable[[Path], dict] | None = None,
+) -> threading.Thread | None:
+    if root is None or not os.path.isdir(root):
+        return None
+    logger = logging.getLogger(__name__)
+    if is_too_broad_root(root, project_root):
+        logger.warning("保存先の範囲が広すぎるため、自動の片付けを行いません")
+        return None
+    run_cleanup = auto_cleanup if cleanup is None else cleanup
+
+    # {
+    #   責務: [ work: 片付けを実行し、失敗をログに残す ]
+    #   処理: [ 1: 片付けを呼ぶ 2: 失敗の件数か例外の種類を1行で書く ]
+    #   引数: [ なし ]
+    #   戻り値: [ なし ]
+    # }
+    def work() -> None:
+        try:
+            errors = run_cleanup(root)["errors"]
+        except Exception as error:  # 片付けの失敗で呼び出し元を止めない
+            logger.warning("自動の片付けに失敗しました: %s", type(error).__name__)
+            return
+        if errors:
+            logger.warning("自動の片付けで失敗がありました: %d件", errors)
+
+    thread = threading.Thread(target=work, name="storage-auto-cleanup", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as error:
+        logger.warning("自動の片付けを開始できません: %s", type(error).__name__)
+        return None
+    return thread

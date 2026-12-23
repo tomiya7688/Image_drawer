@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -41,7 +40,7 @@ from image_drawer.inference.cli import default_policies
 from image_drawer.inference.png import encode_png_rgba
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
 from image_drawer.inference.session import DEFAULT_SIDE, DrawRequest
-from image_drawer.storage.report import auto_cleanup, is_too_broad_root
+from image_drawer.storage.report import auto_cleanup, start_cleanup_thread
 
 STATUS_LABEL = {
     "unreached": "未到達", "in_progress": "進行中", "done": "完了",
@@ -427,43 +426,14 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
 
 
 # {
-#   責務: [ _start_auto_cleanup: 保存先のフォルダがあれば、途中で止まった作業の残りを裏で1回片付ける ]
-#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで auto_cleanup を1回呼ぶ 4: 失敗はログに1行だけ残す ]
+#   責務: [ _start_auto_cleanup: 起動時に、覚えた保存先の途中ファイルを裏で1回片付ける ]
+#   処理: [ 1: 共通の start_cleanup_thread に、保存先・プロジェクトのルート・片付けの関数を渡す ]
 #   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
 #   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
-#   補足: [ 保存先の中をすべてたどるため画面とは別のスレッドで行う。ログにパスやPIDは出さない ]
 # }
 def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
-    if teacher_out is None or not os.path.isdir(teacher_out):
-        return None
-    logger = logging.getLogger(__name__)
-    if is_too_broad_root(teacher_out, PROJECT_ROOT):
-        logger.warning("保存先の範囲が広すぎるため、自動の片付けを行いません")
-        return None
-
-    # {
-    #   責務: [ work: 片付けを実行し、失敗をログに残す ]
-    #   処理: [ 1: auto_cleanup を呼ぶ 2: 失敗の件数か例外の種類を1行で書く ]
-    #   引数: [ なし ]
-    #   戻り値: [ なし ]
-    # }
-    def work() -> None:
-        try:
-            errors = auto_cleanup(teacher_out)["errors"]
-        except Exception as error:  # 片付けの失敗で画面を止めない
-            logger.warning("自動の片付けに失敗しました: %s", type(error).__name__)
-            return
-        if errors:
-            logger.warning("自動の片付けで失敗がありました: %d件", errors)
-
-    thread = threading.Thread(target=work, name="storage-auto-cleanup", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError as error:
-        logger.warning("自動の片付けを開始できません: %s", type(error).__name__)
-        return None
-    return thread
+    return start_cleanup_thread(teacher_out, PROJECT_ROOT, auto_cleanup)
 
 
 # {
