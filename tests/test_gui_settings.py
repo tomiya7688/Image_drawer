@@ -1,8 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from image_drawer.gui import settings
+from image_drawer.storage.report import is_too_broad_root
 
 
 # {
@@ -118,3 +120,34 @@ def test_save_failure_is_not_raised(tmp_path):
     (tmp_path / "file").write_text("x", encoding="utf-8")
 
     settings.save_teacher_out(tmp_path / "file" / "gui_settings.json", tmp_path)
+
+
+# {
+#   責務: [ test_too_broad_root: ルート・リポジトリ・その上位は広すぎ、中の保存先は対象にすることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_too_broad_root(tmp_path):
+    project = tmp_path / "parent" / "repo"
+    normal = project / "data" / "teacher"
+    normal.mkdir(parents=True)
+
+    assert is_too_broad_root(Path(tmp_path.anchor), project)
+    assert is_too_broad_root(project, project)
+    assert is_too_broad_root(project.parent, project)
+    assert not is_too_broad_root(normal, project)
+
+
+# {
+#   責務: [ test_broad_folder_is_not_cleaned: 広すぎる保存先では起動しても片付けず、ログにパスを書かないことを確かめる ]
+#   引数: [ monkeypatch: 差し替え, tmp_path: 作業場所, caplog: ログ ]
+#   戻り値: [ なし ]
+# }
+def test_broad_folder_is_not_cleaned(monkeypatch, tmp_path, caplog):
+    app = pytest.importorskip("image_drawer.gui.app")
+    settings_path = tmp_path / "gui_settings.json"
+    settings.save_teacher_out(settings_path, app.PROJECT_ROOT)
+
+    assert launch(monkeypatch, settings_path) == []
+    assert len(caplog.records) == 1
+    assert str(app.PROJECT_ROOT) not in caplog.text

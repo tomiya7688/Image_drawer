@@ -41,12 +41,13 @@ from image_drawer.inference.cli import default_policies
 from image_drawer.inference.png import encode_png_rgba
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
 from image_drawer.inference.session import DEFAULT_SIDE, DrawRequest
-from image_drawer.storage.report import auto_cleanup
+from image_drawer.storage.report import auto_cleanup, is_too_broad_root
 
 STATUS_LABEL = {
     "unreached": "未到達", "in_progress": "進行中", "done": "完了",
     "reviewed": "レビュー", "interrupted": "中断",
 }  # fmt: skip
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 VIEW_SIDE = 320
 PLAY_INTERVAL_MS = 120
 POLL_INTERVAL_MS = 100
@@ -427,7 +428,7 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
 
 # {
 #   責務: [ _start_auto_cleanup: 保存先のフォルダがあれば、途中で止まった作業の残りを裏で1回片付ける ]
-#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 別スレッドで auto_cleanup を1回呼ぶ 3: 失敗はログに1行だけ残す ]
+#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで auto_cleanup を1回呼ぶ 4: 失敗はログに1行だけ残す ]
 #   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
 #   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
@@ -437,6 +438,9 @@ def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
     if teacher_out is None or not os.path.isdir(teacher_out):
         return None
     logger = logging.getLogger(__name__)
+    if is_too_broad_root(teacher_out, PROJECT_ROOT):
+        logger.warning("保存先の範囲が広すぎるため、自動の片付けを行いません")
+        return None
 
     # {
     #   責務: [ work: 片付けを実行し、失敗をログに残す ]

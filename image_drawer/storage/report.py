@@ -383,3 +383,19 @@ def auto_cleanup(
             Path(root), current, "error", "-", 0, f"自動の片付けに失敗（{type(exc).__name__}）"
         )
         return {"deleted": [], "skipped": 0, "errors": 1}
+
+
+# {
+#   責務: [ is_too_broad_root: 自動で片付けるには広すぎる保存先かを判定する ]
+#   処理: [ 1: 両方を実体のパスに解決する 2: ファイルシステムのルートなら真 3: プロジェクトのルートと同じか上位なら真 ]
+#   引数: [ root: 片付け先の候補, project_root: プロジェクトのルート ]
+#   戻り値: [ too_broad: 片付けてはいけないならTrue。解決できない場合もTrue ]
+#   補足: [ 保存先の中身は調べない ]
+# }
+def is_too_broad_root(root: Path, project_root: Path) -> bool:
+    try:
+        resolved = Path(root).resolve()
+        project = Path(project_root).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return resolved == resolved.parent or project.is_relative_to(resolved)
