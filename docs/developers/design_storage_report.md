@@ -72,7 +72,7 @@
 
 起動時と開始時のどちらでも、広すぎる保存先は片付けません。実体に解決したパスがドライブ直下などのルート、リポジトリそのもの、またはその上位フォルダの場合は `auto_cleanup` を呼ばず、ログに 1 行だけ残します（パスは書きません）。判定は `image_drawer/storage/report.py` の `is_too_broad_root` が行います。保存先の中身は調べません。
 
-開始時の片付けでは、選んだ一覧ファイルは片付けません。`start_cleanup_thread` の `exclude` にそのパスを渡し、実体のパス（`realpath` と `normcase`）が同じ候補を外します。
+開始時の片付けでは、選んだ一覧ファイルは片付けません。`start_cleanup_thread` の `exclude` にそのパスを渡し、実体のパス（`realpath` と `normcase`）が同じ候補を外します。起動時の片付けも、`data/gui_settings.json` へ保存した一覧ファイルを同じ方法で外します。
 
 - `python -m image_drawer.storage --root <フォルダ> [--json]`：フォルダごとの容量と候補を表示する（読み取り専用）。
 - 候補の規則（内部）:

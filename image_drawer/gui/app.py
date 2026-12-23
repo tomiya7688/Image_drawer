@@ -385,7 +385,7 @@ class DatasetView(ttk.Frame):
 
 # {
 #   責務: [ _teacher_tab_frame: 教師描画タブを作る。依存(numpy等)が無い時はNoneを返し、理由をログに出す ]
-#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ保存先を覚える設定をつないで画面を作る ]
+#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ保存先と一覧ファイルを覚える設定をつないで画面を作る ]
 #   引数: [ tabs: タブを置くNotebook ]
 #   戻り値: [ frame: 教師描画タブの枠。無効ならNone ]
 #   副作用: [ 無効時はログへ警告を書く ]
@@ -397,7 +397,8 @@ def _teacher_tab_frame(tabs: ttk.Notebook) -> ttk.Frame | None:
         logging.getLogger(__name__).warning("教師描画タブを無効にしました: %s", error)
         return None
     model = TeacherBuildModel(
-        remember=lambda out: gui_settings.save_teacher_out(gui_settings.SETTINGS_PATH, out)
+        remember=lambda out: gui_settings.save_teacher_out(gui_settings.SETTINGS_PATH, out),
+        remember_list=lambda path: gui_settings.save_teacher_list(gui_settings.SETTINGS_PATH, path),
     )
     return TeacherBuildView(tabs, model).frame
 
@@ -427,13 +428,15 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
 
 # {
 #   責務: [ _start_auto_cleanup: 起動時に、覚えた保存先の途中ファイルを裏で1回片付ける ]
-#   処理: [ 1: 共通の start_cleanup_thread に、保存先・プロジェクトのルート・片付けの関数を渡す ]
+#   処理: [ 1: 設定に覚えた一覧ファイルを読む 2: 共通の start_cleanup_thread に、保存先・プロジェクトのルート・片付けの関数を渡し、一覧があれば除外に指定する ]
 #   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
-#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
+#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する（覚えた一覧ファイルは除く）。起動は止めない ]
 # }
 def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
-    return start_cleanup_thread(teacher_out, PROJECT_ROOT, auto_cleanup)
+    teacher_list = gui_settings.load_teacher_list(gui_settings.SETTINGS_PATH)
+    exclude = () if teacher_list is None else (teacher_list,)
+    return start_cleanup_thread(teacher_out, PROJECT_ROOT, auto_cleanup, exclude=exclude)
 
 
 # {
