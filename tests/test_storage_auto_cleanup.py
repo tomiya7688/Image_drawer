@@ -226,3 +226,76 @@ def test_missing_root_returns_empty_result(tmp_path: Path) -> None:
 
     assert result == {"deleted": [], "skipped": 0, "errors": 0}
     assert not missing.exists()
+
+
+# {
+#   責務: [ test_target_replaced_after_collect_is_kept: 候補収集後に対象が別のファイルへ差し替えられたら消さないことを確かめる ]
+#   処理: [ 1: 古い.tmpを作って候補を集める 2: 同じパスを別内容・別更新時刻のファイルに差し替える 3: delete_auto_targets を実行し、差し替えたファイルが残ることと見送りの記録を確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_target_replaced_after_collect_is_kept(tmp_path: Path) -> None:
+    target_file = tmp_path / "teacher-cache" / "swap.png.tmp"
+    _write(target_file, b"partial", mtime=OLD)
+    targets = collect_auto_targets(tmp_path, pid_alive=lambda pid: False, now=NOW)
+    assert len(targets) == 1
+
+    target_file.unlink()
+    _write(target_file, b"replacement-data", mtime=OLD - 100)
+
+    result = delete_auto_targets(tmp_path, targets, pid_alive=lambda pid: False, now=NOW)
+
+    assert target_file.exists()
+    assert target_file.read_bytes() == b"replacement-data"
+    assert result["deleted"] == []
+    assert result["skipped"] == 1
+    log = (tmp_path / CLEANUP_LOG).read_text(encoding="utf-8")
+    assert "差し替えを検出のため見送り" in log
+    assert str(tmp_path) not in log
+
+
+# {
+#   責務: [ test_target_swapped_just_before_remove_is_kept: 消す直前の条件確認の後に差し替えられても消さないことを確かめる ]
+#   処理: [ 1: 古い.tmpを作って候補を集める 2: 条件確認の関数を包み、確認の直後に同じパスを別ファイルへ差し替える 3: 差し替えたファイルが残ることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ, monkeypatch: 差し替え用 ]
+#   戻り値: [ なし ]
+# }
+def test_target_swapped_just_before_remove_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_file = tmp_path / "x.tmp"
+    _write(target_file, b"partial", mtime=OLD)
+    targets = collect_auto_targets(tmp_path, pid_alive=lambda pid: False, now=NOW)
+    original_still_eligible = report._still_eligible
+
+    def _eligible_then_swap(path, kind, pid_alive, now):
+        ok = original_still_eligible(path, kind, pid_alive, now)
+        if path == target_file:
+            target_file.unlink()
+            _write(target_file, b"swapped-in", mtime=OLD - 200)
+        return ok
+
+    monkeypatch.setattr(report, "_still_eligible", _eligible_then_swap)
+
+    result = delete_auto_targets(tmp_path, targets, pid_alive=lambda pid: False, now=NOW)
+
+    assert target_file.read_bytes() == b"swapped-in"
+    assert result["deleted"] == []
+    assert "差し替えを検出のため見送り" in (tmp_path / CLEANUP_LOG).read_text(encoding="utf-8")
+
+
+# {
+#   責務: [ test_target_without_identity_is_not_deleted: 識別子の無い候補は確認できないため消さないことを確かめる ]
+#   処理: [ 1: 古い.tmpを作る 2: identity を持たない候補を delete_auto_targets に渡す 3: 残ることを確かめる ]
+#   引数: [ tmp_path: 一時フォルダ ]
+#   戻り値: [ なし ]
+# }
+def test_target_without_identity_is_not_deleted(tmp_path: Path) -> None:
+    target_file = tmp_path / "y.tmp"
+    _write(target_file, b"partial", mtime=OLD)
+    target = {"path": str(target_file), "kind": "temp_file", "bytes": 7, "reason": "x"}
+
+    result = delete_auto_targets(tmp_path, [target], pid_alive=lambda pid: False, now=NOW)
+
+    assert target_file.exists()
+    assert result["deleted"] == []

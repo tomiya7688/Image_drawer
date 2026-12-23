@@ -234,11 +234,31 @@ def _still_eligible(path: Path, kind: str, pid_alive: Callable[[int], bool], now
 
 
 # {
-#   責務: [ collect_auto_targets: 自動で消してよい候補（途中の.tmpと停止したロック）だけを集める ]
-#   処理: [ 1: find_candidates で候補を列挙する 2: 自動対象の種類に絞る 3: 消す直前と同じ条件（60分・PIDの生死）で確かめる ]
+#   責務: [ _lstat_identity: リンクでない通常ファイルの識別子（デバイス・inode・サイズ・更新時刻）を返す ]
+#   処理: [ 1: lstat で種類を見る（リンク・通常でないもの・リパースポイントは対象外） 2: 通常ファイルなら (st_dev, st_ino, st_size, st_mtime) を返す ]
+#   引数: [ path: 識別子を取るパス ]
+#   戻り値: [ identity: 通常ファイルなら4要素のタプル、対象外・読めない・消えた場合は None ]
+#   補足: [ 候補の収集時と削除直前の両方で使い、同じ実体かを比べる。リンクへの差し替えは通常ファイルでないため None になる ]
+# }
+def _lstat_identity(path: Path) -> tuple | None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime)
+
+
+# {
+#   責務: [ collect_auto_targets: 自動で消してよい候補（途中の.tmpと停止したロック）だけを集め、確認時点の識別子を付ける ]
+#   処理: [ 1: find_candidates で候補を列挙する 2: 消す直前と同じ条件（60分・PIDの生死）で確かめる 3: 条件を満たした候補に _lstat_identity の識別子を identity として付ける ]
 #   引数: [ root: 調べるフォルダ, pid_alive: PIDの生死を返す関数（省略時は標準ライブラリ）, now: 現在時刻（UNIX秒、省略時は今）]
-#   戻り値: [ targets: path・kind・bytes・reason を持つ辞書の一覧 ]
+#   戻り値: [ targets: path・kind・bytes・reason・identity を持つ辞書の一覧 ]
 #   副作用: [ なし（読み取りのみ） ]
+#   補足: [ 識別子が取れない候補（リンク・読めないもの）は含めない ]
 # }
 def collect_auto_targets(
     root: Path,
@@ -247,11 +267,16 @@ def collect_auto_targets(
 ) -> list[dict]:
     alive = pid_alive if pid_alive is not None else _default_pid_alive
     current = time.time() if now is None else now
-    return [
-        c
-        for c in find_candidates(root, alive)
-        if _still_eligible(Path(c["path"]), c["kind"], alive, current)
-    ]
+    targets: list[dict] = []
+    for candidate in find_candidates(root, alive):
+        path = Path(candidate["path"])
+        if not _still_eligible(path, candidate["kind"], alive, current):
+            continue
+        identity = _lstat_identity(path)
+        if identity is None:
+            continue
+        targets.append({**candidate, "identity": identity})
+    return targets
 
 
 # {
@@ -274,11 +299,12 @@ def _append_log(root: Path, now: float, action: str, rel: str, size: int, reason
 
 # {
 #   責務: [ delete_auto_targets: 候補のうち条件を満たす自動対象だけを消し、記録する ]
-#   処理: [ 1: 種類・ルート配下・リンクでないことを消す直前に確かめる 2: 条件を再確認してから削除する 3: 成功・スキップ・失敗を記録に1行ずつ残す ]
-#   引数: [ root: ルート, targets: collect_auto_targets の戻り値, pid_alive: PIDの生死を返す関数, now: 現在時刻（UNIX秒）]
+#   処理: [ 1: 種類・ルート配下・リンクでないことを確かめる 2: 条件を再確認する 3: 削除の直前に _lstat_identity で識別子を取り直し、収集時の identity と一致した時だけ削除する 4: 一致しなければ消さず「差し替えを検出のため見送り」と記録する 5: 成功・スキップ・失敗を記録に1行ずつ残す ]
+#   引数: [ root: ルート, targets: collect_auto_targets の戻り値（identity を持つもの）, pid_alive: PIDの生死を返す関数, now: 現在時刻（UNIX秒）]
 #   戻り値: [ result: deleted（消した件の一覧）・skipped（件数）・errors（失敗の件数）を持つ辞書 ]
 #   副作用: [ 対象ファイルを削除し、CLEANUP_LOG に追記する ]
 #   エラー: [ 1件の削除に失敗しても他の候補は続ける。失敗は記録し件数に入れる ]
+#   補足: [ identity が無い候補は差し替えの確認ができないため消さない。Windowsでは再確認から os.remove までの間の差し替えを OS の制約で完全には防げない（残る隙間は小さいが0ではない）。その隙間は利用者のフォルダ内に限られ、別の場所へのリンク先は消さない ]
 # }
 def delete_auto_targets(
     root: Path,
@@ -311,9 +337,14 @@ def delete_auto_targets(
             skipped += 1
             _append_log(root_path, current, "skipped", rel, 0, "消す直前の確認で条件外")
             continue
-        size = 0
+        # 収集時の実体と今の実体が同じかを確かめ、別のものへ差し替えられていれば消さない
+        recorded = target.get("identity")
+        if recorded is None or _lstat_identity(path) != recorded:
+            skipped += 1
+            _append_log(root_path, current, "skipped", rel, 0, "差し替えを検出のため見送り")
+            continue
+        size = recorded[2]
         try:
-            size = os.lstat(path).st_size
             os.remove(path)
         except OSError as exc:
             errors += 1
