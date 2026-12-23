@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from image_drawer.dataset.cli import main as dataset_main  # image-drawer-dataset の入口
+from image_drawer.gui import teacher_build
 from image_drawer.gui.teacher_build import TeacherBuildModel
+from image_drawer.storage import report
 from image_drawer.teacher import build
 
 SIDE = 32
@@ -129,3 +133,101 @@ def test_model_start_failure_reports_reason_instead_of_running(tmp_path):
     assert model.start(tmp_path / "missing.txt", tmp_path / "out", SIDE, 1) is False
     assert model.last_error and "一覧を読めません" in model.last_error
     assert model.running() is False
+
+
+# {
+#   責務: [ _record_cleanup: 片付けを偽物に差し替え、呼ばれた保存先を集める ]
+#   処理: [ 1: report.auto_cleanup を差し替える ]
+#   引数: [ monkeypatch: 差し替え, fails: 偽物が例外を出すか ]
+#   戻り値: [ calls: 呼ばれた保存先の一覧 ]
+# }
+def _record_cleanup(monkeypatch, fails: bool = False) -> list:
+    calls: list = []
+
+    # {
+    #   責務: [ fake: 保存先を記録し、指定があれば例外を出す ]
+    #   処理: [ 1: 記録する 2: fails なら OSError ]
+    #   引数: [ root: 片付け先, exclude: 片付けから外すパス（記録しない） ]
+    #   戻り値: [ result: 失敗の無い片付け結果 ]
+    # }
+    def fake(root, exclude=()):
+        calls.append(root)
+        if fails:
+            raise OSError("boom")
+        return {"deleted": [], "skipped": 0, "errors": 0}
+
+    monkeypatch.setattr(report, "auto_cleanup", fake)
+    return calls
+
+
+# {
+#   責務: [ test_model_start_cleans_output_once: 開始できた時は保存先を1回片付け、片付けの例外でも描画が完了することを確かめる ]
+#   処理: [ 1: 片付けを偽物にする 2: 開始して完了を待つ 3: 呼び出し回数と結果を確かめる ]
+#   引数: [ tmp_path: 作業場所, monkeypatch: 差し替え, fails: 片付けが例外を出すか ]
+#   戻り値: [ なし ]
+# }
+@pytest.mark.parametrize("fails", [False, True])
+def test_model_start_cleans_output_once(tmp_path, monkeypatch, fails):
+    listing = _listing(tmp_path, 1)
+    out = tmp_path / "out"
+    calls = _record_cleanup(monkeypatch, fails)
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
+    assert calls == [out]
+
+
+# {
+#   責務: [ test_model_start_skips_cleanup_for_broad_output: 広すぎる保存先では片付けず、描画は完了することを確かめる ]
+#   処理: [ 1: プロジェクトのルートを保存先の下に差し替える 2: 開始して完了を待つ 3: 片付けが呼ばれないこととログを確かめる ]
+#   引数: [ tmp_path: 作業場所, monkeypatch: 差し替え, caplog: ログ ]
+#   戻り値: [ なし ]
+# }
+def test_model_start_skips_cleanup_for_broad_output(tmp_path, monkeypatch, caplog):
+    listing = _listing(tmp_path, 1)
+    out = tmp_path / "out"
+    calls = _record_cleanup(monkeypatch)
+    # 保存先がプロジェクトの上位フォルダと判定される状態を作る（実リポジトリには書かない）
+    monkeypatch.setattr(teacher_build, "PROJECT_ROOT", out / "child")
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
+    assert calls == []
+    assert caplog.text.count("範囲が広すぎる") == 1
+    assert str(out) not in caplog.text
+
+
+# {
+#   責務: [ test_model_rejected_start_does_not_clean: 開始できない時は片付けないことを確かめる ]
+#   処理: [ 1: 保存先を作る 2: 存在しない一覧で開始する 3: 片付けが呼ばれないことを確かめる ]
+#   引数: [ tmp_path: 作業場所, monkeypatch: 差し替え ]
+#   戻り値: [ なし ]
+# }
+def test_model_rejected_start_does_not_clean(tmp_path, monkeypatch):
+    calls = _record_cleanup(monkeypatch)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert TeacherBuildModel().start(tmp_path / "missing.txt", out, SIDE, 1) is False
+    assert calls == []
+
+
+# {
+#   責務: [ test_model_start_keeps_list_file_in_output: 保存先に置いた古い一覧ファイルが開始時の片付けで消えないことを確かめる ]
+#   処理: [ 1: 保存先に一覧を list.tmp として置き更新時刻を古くする 2: 開始して完了を待つ 3: 一覧が残り、他の古い.tmpが消えたことを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_model_start_keeps_list_file_in_output(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    listing = out / "list.tmp"
+    listing.write_bytes(_listing(tmp_path, 1).read_bytes())
+    other = out / "other.tmp"
+    other.write_bytes(b"partial")
+    for path in (listing, other):
+        os.utime(path, (0, 0))
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
+    assert listing.exists()
+    assert not other.exists()

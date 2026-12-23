@@ -5,29 +5,39 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from image_drawer.storage import report
 from image_drawer.teacher import build
+
+# 保存先が広すぎるかの判定に使うプロジェクトのルート
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 # {
 #   責務: [ TeacherBuildModel: 描画の開始・停止・状態の読み取りを、GUIから独立して行う ]
 #   処理: [ 1: 開始は受理（ロックと実行IDの確定）を同期で行い、描画は別スレッドで行う 2: 進捗と結果はキューへ積み、画面が取り出す 3: 停止は開始時の保存先と実行IDへ書く ]
-#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, run_id: 開始した実行のID（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone）, remember: 開始した保存先を覚える関数（無ければNone） ]
+#   フィールド: [ events: 画面へ渡す進捗・結果のキュー, thread: 実行中のスレッド（無ければNone）, run_out: 開始した実行の保存先（無ければNone）, run_id: 開始した実行のID（無ければNone）, last_error: 直近の開始失敗の理由（無ければNone）, remember: 開始した保存先を覚える関数（無ければNone）, remember_list: 開始した一覧ファイルを覚える関数（無ければNone） ]
 # }
 class TeacherBuildModel:
     # {
     #   責務: [ __init__: 実行の状態を空にする ]
-    #   処理: [ 1: キューと実行の状態を用意する 2: 保存先を覚える関数を持つ ]
-    #   引数: [ remember: 開始した保存先を受け取る関数（省略時は覚えない） ]
+    #   処理: [ 1: キューと実行の状態を用意する 2: 保存先と一覧ファイルを覚える関数を持つ ]
+    #   引数: [ remember: 開始した保存先を受け取る関数（省略時は覚えない）, remember_list: 開始した一覧ファイルを受け取る関数（省略時は覚えない） ]
     #   戻り値: [ なし ]
     # }
-    def __init__(self, remember: Callable[[Path], None] | None = None) -> None:
+    def __init__(
+        self,
+        remember: Callable[[Path], None] | None = None,
+        remember_list: Callable[[Path], None] | None = None,
+    ) -> None:
         self.remember = remember
+        self.remember_list = remember_list
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.thread: threading.Thread | None = None
         self.run_out: Path | None = None
@@ -45,11 +55,11 @@ class TeacherBuildModel:
     #   責務: [ start: 描画を開始する。実行中なら何もしない ]
     #   処理: [
     #     1: 実行中かを確かめる 2: 画像一覧を読む 3: begin_run で排他ロックと実行IDを同期で確定し、開始時の保存先を覚える
-    #     4: finish_run を別スレッドで呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す 6: 開始できた保存先を remember へ渡す
+    #     4: 別スレッドで、保存先の途中ファイルの片付けを1回終えてから finish_run を呼び、結果をキューへ積む 5: スレッドを起動できなければ abort_run で状態を error にしてロックを外す 6: 開始できた保存先を remember へ、一覧ファイルを remember_list へ渡す
     #   ]
     #   引数: [ list_file: 画像パスの一覧, out: 保存先, side: 解像度, workers: 同時実行数 ]
     #   戻り値: [ started: 開始したらTrue。実行中・一覧を読めない・保存先を使えない・スレッドを起動できない時はFalse（理由は last_error。実行中なら None） ]
-    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く ]
+    #   副作用: [ 保存先へ画像ごとのJSON・状態・失敗一覧を書く。開始できた時は保存先の途中ファイルと止まったロックを削除する（選んだ一覧ファイルは除く） ]
     #   エラー: [ RuntimeError: 同じ保存先で別の実行が動いている ]
     # }
     def start(self, list_file: Path, out: Path, side: int, workers: int) -> bool:
@@ -72,7 +82,14 @@ class TeacherBuildModel:
             self.events.put({"event": "error", "message": self.last_error})
             return False
 
+        # {
+        #   責務: [ work: 途中ファイルを片付けてから、受理済みの実行を描画する ]
+        #   処理: [ 1: 一覧ファイルを除外に指定して _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
+        #   引数: [ なし ]
+        #   戻り値: [ なし ]
+        # }
         def work() -> None:
+            self._clean_output(out, list_file)
             try:
                 code = build.finish_run(handle, self.events.put)
                 self.events.put({"event": "finished", "code": code})
@@ -92,7 +109,26 @@ class TeacherBuildModel:
         self.run_id = handle.run_id
         if self.remember is not None:
             self.remember(out)
+        if self.remember_list is not None:
+            self.remember_list(list_file)
         return True
+
+    # {
+    #   責務: [ _clean_output: 保存先の途中ファイルを、起動時と同じ安全規則で片付けて終わるまで待つ ]
+    #   処理: [ 1: list_file を除外に指定して共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
+    #   引数: [ out: 開始した実行の保存先, list_file: 片付けから外す、選んだ一覧ファイル ]
+    #   戻り値: [ なし ]
+    #   補足: [ 描画スレッドで描画の前に待つ。片付けが run.lock を読んでいる間に描画の終了がロックを消すと、Windowsでは消せずに残るため ]
+    # }
+    def _clean_output(self, out: Path, list_file: Path) -> None:
+        try:
+            cleaner = report.start_cleanup_thread(out, PROJECT_ROOT, exclude=(list_file,))
+            if cleaner is not None:
+                cleaner.join()
+        except Exception as error:  # 片付けの失敗で描画を止めない
+            logging.getLogger(__name__).warning(
+                "自動の片付けに失敗しました: %s", type(error).__name__
+            )
 
     # {
     #   責務: [ target_out: 停止・状態の対象の保存先を返す。実行中は開始時の保存先、そうでなければ指定の保存先 ]

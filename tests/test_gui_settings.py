@@ -1,3 +1,6 @@
+import json
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,7 +70,9 @@ def test_started_build_folder_is_cleaned_on_next_launch(monkeypatch, tmp_path):
 def test_rejected_start_is_not_remembered(tmp_path):
     teacher_build = pytest.importorskip("image_drawer.gui.teacher_build")
     remembered = []
-    model = teacher_build.TeacherBuildModel(remember=remembered.append)
+    model = teacher_build.TeacherBuildModel(
+        remember=remembered.append, remember_list=remembered.append
+    )
 
     assert not model.start(tmp_path / "missing.txt", tmp_path / "out", 128, 1)
     assert remembered == []
@@ -88,6 +93,8 @@ def test_rejected_start_is_not_remembered(tmp_path):
         b'{"teacher_out": 1}',
         b'{"teacher_out": ""}',
         b'{"teacher_out": "relative"}',
+        b'{"teacher_list": 1}',
+        b'{"teacher_list": "relative"}',
     ],
 )
 def test_unusable_settings_do_not_stop_launch(monkeypatch, tmp_path, content):
@@ -151,3 +158,63 @@ def test_broad_folder_is_not_cleaned(monkeypatch, tmp_path, caplog):
     assert launch(monkeypatch, settings_path) == []
     assert len(caplog.records) == 1
     assert str(app.PROJECT_ROOT) not in caplog.text
+
+
+# {
+#   責務: [ clean_with_old_files: 古い一覧と古い途中ファイルを置いて、起動時の片付けを本物の処理で実行する ]
+#   処理: [ 1: list.tmp と other.tmp を2時間前の時刻で作る 2: _start_auto_cleanup を呼び終了を待つ ]
+#   引数: [ monkeypatch: 差し替え, settings_path: 使う設定ファイル, out: 保存先 ]
+#   戻り値: [ remaining: 残った .tmp のファイル名の集合 ]
+# }
+def clean_with_old_files(monkeypatch, settings_path, out):
+    app = pytest.importorskip("image_drawer.gui.app")
+    out.mkdir(exist_ok=True)
+    old = time.time() - 7200
+    for name in ("list.tmp", "other.tmp"):
+        (out / name).write_text("x", encoding="utf-8")
+        os.utime(out / name, (old, old))
+    monkeypatch.setattr(settings, "SETTINGS_PATH", settings_path)
+    thread = app._start_auto_cleanup(out)
+    thread.join(timeout=5)
+    return {path.name for path in out.glob("*.tmp")}
+
+
+# {
+#   責務: [ test_launch_keeps_remembered_list: 覚えた一覧は起動時の片付けで残り、他の途中ファイルは消えることを確かめる ]
+#   処理: [ 1: 開始して保存先と一覧を覚えさせる 2: 起動時の片付けを実行する ]
+#   引数: [ monkeypatch: 差し替え, tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_launch_keeps_remembered_list(monkeypatch, tmp_path):
+    teacher_build = pytest.importorskip("image_drawer.gui.teacher_build")
+    monkeypatch.setattr(teacher_build.build, "_read_list", lambda path: [])
+    monkeypatch.setattr(teacher_build.build, "begin_run", lambda *a: SimpleNamespace(run_id="r"))
+    monkeypatch.setattr(teacher_build.build, "finish_run", lambda *a: 0)
+    monkeypatch.setattr(teacher_build.report, "start_cleanup_thread", lambda *a, **k: None)
+    settings_path = tmp_path / "gui_settings.json"
+    out = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    model = teacher_build.TeacherBuildModel(
+        remember=lambda path: settings.save_teacher_out(settings_path, path),
+        remember_list=lambda path: settings.save_teacher_list(settings_path, path),
+    )
+    assert model.start(Path("out") / "list.tmp", out, 128, 1)
+    model.thread.join(timeout=5)
+    monkeypatch.undo()
+
+    assert settings.load_teacher_out(settings_path) == out.resolve()
+    assert settings.load_teacher_list(settings_path) == (out / "list.tmp").resolve()
+    assert clean_with_old_files(monkeypatch, settings_path, out) == {"list.tmp"}
+
+
+# {
+#   責務: [ test_launch_without_list_cleans_as_before: 一覧を覚えていない・壊れている時は従来どおり消えることを確かめる ]
+#   引数: [ monkeypatch: 差し替え, tmp_path: 作業場所, data: 設定ファイルの内容 ]
+#   戻り値: [ なし ]
+# }
+@pytest.mark.parametrize("data", [{}, {"teacher_list": 1}, {"teacher_list": "relative"}])
+def test_launch_without_list_cleans_as_before(monkeypatch, tmp_path, data):
+    settings_path = tmp_path / "gui_settings.json"
+    settings_path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert clean_with_old_files(monkeypatch, settings_path, tmp_path / "out") == set()

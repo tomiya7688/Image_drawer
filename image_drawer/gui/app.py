@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -41,7 +40,7 @@ from image_drawer.inference.cli import default_policies
 from image_drawer.inference.png import encode_png_rgba
 from image_drawer.inference.policy import PolicyError, PolicyRegistry
 from image_drawer.inference.session import DEFAULT_SIDE, DrawRequest
-from image_drawer.storage.report import auto_cleanup, is_too_broad_root
+from image_drawer.storage.report import auto_cleanup, start_cleanup_thread
 
 STATUS_LABEL = {
     "unreached": "未到達", "in_progress": "進行中", "done": "完了",
@@ -386,7 +385,7 @@ class DatasetView(ttk.Frame):
 
 # {
 #   責務: [ _teacher_tab_frame: 教師描画タブを作る。依存(numpy等)が無い時はNoneを返し、理由をログに出す ]
-#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ保存先を覚える設定をつないで画面を作る ]
+#   処理: [ 1: 教師描画モジュールを実行時に読み込む 2: 読めなければ理由をログへ書き、タブを作らない 3: 読めた時だけ保存先と一覧ファイルを覚える設定をつないで画面を作る ]
 #   引数: [ tabs: タブを置くNotebook ]
 #   戻り値: [ frame: 教師描画タブの枠。無効ならNone ]
 #   副作用: [ 無効時はログへ警告を書く ]
@@ -398,7 +397,8 @@ def _teacher_tab_frame(tabs: ttk.Notebook) -> ttk.Frame | None:
         logging.getLogger(__name__).warning("教師描画タブを無効にしました: %s", error)
         return None
     model = TeacherBuildModel(
-        remember=lambda out: gui_settings.save_teacher_out(gui_settings.SETTINGS_PATH, out)
+        remember=lambda out: gui_settings.save_teacher_out(gui_settings.SETTINGS_PATH, out),
+        remember_list=lambda path: gui_settings.save_teacher_list(gui_settings.SETTINGS_PATH, path),
     )
     return TeacherBuildView(tabs, model).frame
 
@@ -427,43 +427,16 @@ def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> Re
 
 
 # {
-#   責務: [ _start_auto_cleanup: 保存先のフォルダがあれば、途中で止まった作業の残りを裏で1回片付ける ]
-#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで auto_cleanup を1回呼ぶ 4: 失敗はログに1行だけ残す ]
+#   責務: [ _start_auto_cleanup: 起動時に、覚えた保存先の途中ファイルを裏で1回片付ける ]
+#   処理: [ 1: 設定に覚えた一覧ファイルを読む 2: 共通の start_cleanup_thread に、保存先・プロジェクトのルート・片付けの関数を渡し、一覧があれば除外に指定する ]
 #   引数: [ teacher_out: 教師データの保存先（未指定はNone） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
-#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する。起動は止めない ]
-#   補足: [ 保存先の中をすべてたどるため画面とは別のスレッドで行う。ログにパスやPIDは出さない ]
+#   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する（覚えた一覧ファイルは除く）。起動は止めない ]
 # }
 def _start_auto_cleanup(teacher_out: Path | None) -> threading.Thread | None:
-    if teacher_out is None or not os.path.isdir(teacher_out):
-        return None
-    logger = logging.getLogger(__name__)
-    if is_too_broad_root(teacher_out, PROJECT_ROOT):
-        logger.warning("保存先の範囲が広すぎるため、自動の片付けを行いません")
-        return None
-
-    # {
-    #   責務: [ work: 片付けを実行し、失敗をログに残す ]
-    #   処理: [ 1: auto_cleanup を呼ぶ 2: 失敗の件数か例外の種類を1行で書く ]
-    #   引数: [ なし ]
-    #   戻り値: [ なし ]
-    # }
-    def work() -> None:
-        try:
-            errors = auto_cleanup(teacher_out)["errors"]
-        except Exception as error:  # 片付けの失敗で画面を止めない
-            logger.warning("自動の片付けに失敗しました: %s", type(error).__name__)
-            return
-        if errors:
-            logger.warning("自動の片付けで失敗がありました: %d件", errors)
-
-    thread = threading.Thread(target=work, name="storage-auto-cleanup", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError as error:
-        logger.warning("自動の片付けを開始できません: %s", type(error).__name__)
-        return None
-    return thread
+    teacher_list = gui_settings.load_teacher_list(gui_settings.SETTINGS_PATH)
+    exclude = () if teacher_list is None else (teacher_list,)
+    return start_cleanup_thread(teacher_out, PROJECT_ROOT, auto_cleanup, exclude=exclude)
 
 
 # {
