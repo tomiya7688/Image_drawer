@@ -14,6 +14,7 @@
 - [汎化評価を実行して報告書を作る](evaluation.md)
 - [文章だけから描く（image-drawer-draw）](draw.md)
 - [配布物の真正性を確認する](verify_release.md)
+- [利用条件（モデルのライセンスと生成画像の扱い）](terms.md)
 
 ## このfolderに置く文書
 
