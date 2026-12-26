@@ -109,6 +109,7 @@ def test_import_rejects_broken_json(tmp_path):
         {"format": "other", "version": se.FORMAT_VERSION, "settings": {}},
         {"format": se.FORMAT_NAME, "version": 99, "settings": {}},
         {"format": se.FORMAT_NAME, "version": True, "settings": {}},
+        {"format": se.FORMAT_NAME, "version": 1.0, "settings": {}},
         {"format": se.FORMAT_NAME, "version": se.FORMAT_VERSION, "settings": []},
     ],
 )
@@ -123,3 +124,132 @@ def test_import_rejects_wrong_shape(tmp_path, document):
 def test_import_rejects_missing_file(tmp_path):
     with pytest.raises(se.SettingsExportError):
         se.import_settings(tmp_path / "none.json")
+
+
+def _temporary_files(folder):
+    return list(folder.glob(".settings-export-*"))
+
+
+def test_export_keeps_existing_file_with_tmp_suffix(tmp_path):
+    source = tmp_path / "exported.json.tmp"
+    _write_settings(source, {"teacher_out": "D:/out"})
+    original = source.read_bytes()
+
+    se.export_settings(source, tmp_path / "exported.json")
+
+    assert source.read_bytes() == original
+    assert _temporary_files(tmp_path) == []
+
+
+def _fail_link(*_args, **_kwargs):
+    raise OSError("hard link unsupported")
+
+
+def test_export_does_not_overwrite_file_created_after_check(tmp_path, monkeypatch):
+    destination = tmp_path / "exported.json"
+    real_link = se.os.link
+
+    def link_after_other_writer(source, target):
+        destination.write_text("other writer", encoding="utf-8")
+        real_link(source, target)
+
+    monkeypatch.setattr(se.os, "link", link_after_other_writer)
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(tmp_path / "missing.json", destination)
+
+    assert destination.read_text(encoding="utf-8") == "other writer"
+    assert _temporary_files(tmp_path) == []
+
+
+def test_export_without_hard_link_support(tmp_path, monkeypatch):
+    source = tmp_path / "gui_settings.json"
+    _write_settings(source, {"teacher_out": "D:/out"})
+    destination = tmp_path / "exported.json"
+    monkeypatch.setattr(se.os, "link", _fail_link)
+
+    assert se.export_settings(source, destination) == 1
+    assert se.import_settings(destination) == {"teacher_out": "D:/out"}
+    assert _temporary_files(tmp_path) == []
+
+
+def test_export_without_hard_link_support_keeps_existing_file(tmp_path, monkeypatch):
+    destination = tmp_path / "exported.json"
+
+    def fail_after_other_writer(*_args):
+        destination.write_text("other writer", encoding="utf-8")
+        _fail_link()
+
+    monkeypatch.setattr(se.os, "link", fail_after_other_writer)
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(tmp_path / "missing.json", destination)
+
+    assert destination.read_text(encoding="utf-8") == "other writer"
+    assert _temporary_files(tmp_path) == []
+
+
+def test_export_and_import_share_size_limit(tmp_path):
+    source = tmp_path / "gui_settings.json"
+    overhead = len(se._encode_document({"v": ""}))
+    value = "x" * (se._MAX_FILE_BYTES - overhead)
+    _write_settings(source, {"v": value})
+    destination = tmp_path / "exported.json"
+
+    se.export_settings(source, destination)
+
+    assert destination.stat().st_size == se._MAX_FILE_BYTES
+    assert se.import_settings(destination) == {"v": value}
+
+    _write_settings(source, {"v": value + "x"})
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, tmp_path / "too_large.json")
+    assert not (tmp_path / "too_large.json").exists()
+    assert _temporary_files(tmp_path) == []
+
+
+def test_import_rejects_file_over_size_limit(tmp_path):
+    path = tmp_path / "padded.json"
+    data = se._encode_document({})
+    path.write_bytes(data.ljust(se._MAX_FILE_BYTES, b" "))
+    assert se.import_settings(path) == {}
+
+    path.write_bytes(data.ljust(se._MAX_FILE_BYTES + 1, b" "))
+    with pytest.raises(se.SettingsExportError):
+        se.import_settings(path)
+
+
+def test_import_rejects_invalid_utf8(tmp_path):
+    path = tmp_path / "binary.json"
+    path.write_bytes(b"\xff\xfe\x00")
+
+    with pytest.raises(se.SettingsExportError):
+        se.import_settings(path)
+
+
+def test_export_rejects_unencodable_string(tmp_path):
+    source = tmp_path / "gui_settings.json"
+    source.write_text('{"value": "\\ud800"}', encoding="utf-8")
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, tmp_path / "exported.json")
+    assert not (tmp_path / "exported.json").exists()
+
+
+def test_non_finite_numbers_are_excluded(tmp_path):
+    source = tmp_path / "gui_settings.json"
+    source.write_text(
+        '{"a": NaN, "b": Infinity, "c": -Infinity, "d": 1e309, "e": 1.5}',
+        encoding="utf-8",
+    )
+    destination = tmp_path / "exported.json"
+
+    assert se.export_settings(source, destination) == 1
+    assert se.import_settings(destination) == {"e": 1.5}
+
+    hand_made = tmp_path / "hand_made.json"
+    hand_made.write_text(
+        '{"format": "image_drawer_settings", "version": 1, "settings": {"a": NaN}}',
+        encoding="utf-8",
+    )
+    assert se.import_settings(hand_made) == {}
