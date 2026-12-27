@@ -381,6 +381,24 @@ def test_oversized_marker_is_not_read(tmp_path: Path) -> None:
 
 
 # {
+#   責務: [ test_deeply_nested_marker_is_not_trusted: 上限内でも入れ子が極端に深い state.json を、例外を出さずに目印なしとして扱うことを確かめる ]
+#   処理: [ 1: 正しい目印の run_id の中に深さ100000の入れ子を書く（上限を超えるため、サイズ超過の経路で止まる）2: 上限内の深さ30000の入れ子を書き、解析で RecursionError になる経路でも False になることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_deeply_nested_marker_is_not_trusted(tmp_path: Path) -> None:
+    head = b'{"output_kind": "teacher_build", "run_id": "r", "deep": '
+    deep_100000 = b"[" * 100000 + b"]" * 100000
+    (tmp_path / TEACHER_STATE_FILE).write_bytes(head + deep_100000 + b"}")
+    assert has_teacher_marker(tmp_path) is False
+
+    deep_30000 = b"[" * 30000 + b"]" * 30000
+    (tmp_path / TEACHER_STATE_FILE).write_bytes(head + deep_30000 + b"}")
+    assert len(head + deep_30000) + 1 <= report.MARKER_MAX_BYTES
+    assert has_teacher_marker(tmp_path) is False
+
+
+# {
 #   責務: [ test_symlink_marker_is_not_trusted: 目印がリンクの時は、中身が正しくても目印として扱わないことを確かめる ]
 #   処理: [ 1: 正しい目印を別の場所に作る 2: state.json をそこへのリンクにする（作れない環境は skip） 3: has_teacher_marker が False になることを確かめる ]
 #   引数: [ tmp_path: 作業場所 ]

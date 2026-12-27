@@ -406,8 +406,8 @@ def auto_cleanup(
 #   引数: [ root: 片付けの候補になる保存先 ]
 #   戻り値: [ marked: 目印が正しく読めた時だけTrue。無い・壊れている・別の形式・読めない時はFalse ]
 #   副作用: [ なし（読み取りのみ） ]
-#   エラー: [ 読めない・壊れている場合は例外を出さずFalse を返す。理由もパスも記録しない ]
-#   補足: [ 目印の中身は識別子の確認にだけ使う。ファイルの中身は他の項目を見ない ]
+#   エラー: [ 読めない・壊れている・入れ子が深すぎる（RecursionError を含む）場合は例外を出さずFalse を返す。理由もパスも記録しない ]
+#   補足: [ 目印の中身は識別子の確認にだけ使う。ファイルの中身は他の項目を見ない。上限内でも入れ子が深いJSONは解析で止まるため、解析の例外はすべて目印なしとして扱う ]
 # }
 def has_teacher_marker(root: Path) -> bool:
     marker = Path(root) / TEACHER_STATE_FILE
@@ -416,8 +416,12 @@ def has_teacher_marker(root: Path) -> bool:
             return False
         if marker.stat().st_size > MARKER_MAX_BYTES:
             return False
+    except OSError:
+        return False
+    try:
+        # 入れ子が深いJSONはRecursionErrorになるため、解析の例外はすべて目印なしとして扱う
         data = json.loads(marker.read_bytes().decode("utf-8"))
-    except (OSError, ValueError):
+    except Exception:
         return False
     if not isinstance(data, dict):
         return False
