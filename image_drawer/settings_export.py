@@ -116,22 +116,28 @@ def _file_identity(info: os.stat_result) -> tuple[int, int] | None:
 
 # {
 #   責務: [ _remove_own_file: 書き込みに失敗した出力先が、自分が作ったファイルの時だけ消す ]
-#   処理: [ 1: 識別情報が無ければ消さず例外にする 2: os.stat で今の識別情報を取り、開いた時点と一致するか比べる 3: 一致した時だけ unlink する 4: 一致しなければ消さず例外にする ]
-#   引数: [ destination: 出力先, identity: 排他作成で開いた時点の識別情報（None可）, cause: 元の書き込み失敗 ]
+#   処理: [ 1: 識別情報が無ければ消さず例外にする 2: os.stat で今の識別情報を取り、開いた時点と一致するか比べる 3: 一致しても、今の内容が自分の書こうとした内容の先頭部分と一致するか比べる 4: 両方一致した時だけ unlink する 5: どれかが一致しなければ消さず例外にする ]
+#   引数: [ destination: 出力先, identity: 排他作成で開いた時点の識別情報（None可）, data: 書こうとした内容, cause: 元の書き込み失敗 ]
 #   戻り値: []
-#   副作用: [ 一致した時だけ destination を削除する ]
+#   副作用: [ 条件が揃った時だけ destination を削除する ]
 #   エラー: [ 識別できない、または別のファイルに変わっていた時は SettingsExportError（理由を含む） ]
+#   補足: [ Linuxではファイルを消した直後に同じinode番号が再利用されうるため、識別情報だけでは別の書き手のファイルを区別できない。内容の先頭一致を併せて確かめる ]
 # }
-def _remove_own_file(destination: Path, identity: tuple[int, int] | None, cause: OSError) -> None:
+def _remove_own_file(
+    destination: Path, identity: tuple[int, int] | None, data: bytes, cause: OSError
+) -> None:
     if identity is None:
         raise SettingsExportError(
             "出力先を自分が作ったファイルと確かめられないため消しません"
         ) from cause
     try:
-        current = _file_identity(os.stat(destination))
+        info = os.stat(destination)
+        current = _file_identity(info)
+        # 内容は書こうとした内容の先頭部分だけを許す（別の書き手の内容なら一致しない）
+        content = destination.read_bytes() if current == identity else None
     except OSError:
-        current = None
-    if current != identity:
+        content = None
+    if content is None or len(content) > len(data) or not data.startswith(content):
         raise SettingsExportError(
             "書き込み失敗後に出力先が別のファイルへ変わっていたため消しません"
         ) from cause
@@ -141,7 +147,7 @@ def _remove_own_file(destination: Path, identity: tuple[int, int] | None, cause:
 
 # {
 #   責務: [ _publish_new_file: 一時ファイルの内容を、既存を上書きせずに出力先として公開する ]
-#   処理: [ 1: ハードリンクで出力先を作る 2: ハードリンクが使えなければ排他作成で同じ内容を書く 3: 書き込みに失敗したら、開いた時の識別情報が一致する時だけ自分が作った出力先を消す ]
+#   処理: [ 1: ハードリンクで出力先を作る 2: ハードリンクが使えなければ排他作成で同じ内容を書く 3: 書き込みに失敗したら、開いた時の識別情報と内容が一致する時だけ自分が作った出力先を消す ]
 #   引数: [ temporary: 書き込み済みの一時ファイル, destination: 出力先, data: 一時ファイルと同じ内容 ]
 #   戻り値: []
 #   副作用: [ destination を新規作成する。書き込み失敗時は自分のファイルだけ消す ]
@@ -164,7 +170,7 @@ def _publish_new_file(temporary: Path, destination: Path, data: bytes) -> None:
             identity = _file_identity(os.fstat(stream.fileno()))
             stream.write(data)
     except OSError as error:
-        _remove_own_file(destination, identity, error)
+        _remove_own_file(destination, identity, data, error)
         raise
 
 

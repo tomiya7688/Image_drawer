@@ -230,6 +230,89 @@ def test_cleanup_keeps_other_writers_file_after_write_failure(tmp_path, monkeypa
     assert destination.read_text(encoding="utf-8") == "other writer"
 
 
+def test_cleanup_keeps_other_writer_when_inode_is_reused(tmp_path, monkeypatch):
+    # Linux では削除直後に同じinode番号が再利用されうる。識別情報が一致しても、
+    # 内容が自分の書こうとした内容と違えば、別の書き手のファイルとして残すことを確かめる。
+    source = tmp_path / "gui_settings.json"
+    _write_settings(source, {"teacher_out": "D:/out"})
+    destination = tmp_path / "exported.json"
+    real_open = open
+
+    class ReusedInodeThenFailingStream:
+        """書き込み時に別の書き手が同じinodeでファイルを作り直し、書き込みを失敗させる模擬ストリーム。"""
+
+        def __init__(self, stream):
+            self._stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self._stream.close()
+            return False
+
+        def fileno(self):
+            return self._stream.fileno()
+
+        def write(self, _data):
+            self._stream.close()
+            destination.unlink()
+            destination.write_text("other writer", encoding="utf-8")
+            raise OSError("disk full")
+
+    def open_then_replace(path, mode, *args, **kwargs):
+        return ReusedInodeThenFailingStream(real_open(path, mode, *args, **kwargs))
+
+    # 識別情報は常に同じ値を返す（inode再利用の模擬）
+    monkeypatch.setattr(se, "_file_identity", lambda _info: (1, 42))
+    monkeypatch.setattr(se.os, "link", _fail_link)
+    monkeypatch.setattr(se, "open", open_then_replace, raising=False)
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, destination)
+
+    assert destination.read_text(encoding="utf-8") == "other writer"
+
+
+def test_cleanup_removes_own_partial_file_after_write_failure(tmp_path, monkeypatch):
+    # 自分が書いた途中の内容（書こうとした内容の先頭部分）だけなら、自分のファイルとして消す。
+    source = tmp_path / "gui_settings.json"
+    _write_settings(source, {"teacher_out": "D:/out"})
+    destination = tmp_path / "exported.json"
+    real_open = open
+
+    class PartialThenFailingStream:
+        def __init__(self, stream):
+            self._stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self._stream.close()
+            return False
+
+        def fileno(self):
+            return self._stream.fileno()
+
+        def write(self, data):
+            self._stream.write(data[:5])
+            self._stream.flush()
+            raise OSError("disk full")
+
+    def open_partial(path, mode, *args, **kwargs):
+        return PartialThenFailingStream(real_open(path, mode, *args, **kwargs))
+
+    monkeypatch.setattr(se.os, "link", _fail_link)
+    monkeypatch.setattr(se, "open", open_partial, raising=False)
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, destination)
+
+    assert not destination.exists()
+    assert _temporary_files(tmp_path) == []
+
+
 def test_export_and_import_share_size_limit(tmp_path):
     source = tmp_path / "gui_settings.json"
     overhead = len(se._encode_document({"v": ""}))
