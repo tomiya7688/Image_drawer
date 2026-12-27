@@ -189,6 +189,47 @@ def test_export_without_hard_link_support_keeps_existing_file(tmp_path, monkeypa
     assert _temporary_files(tmp_path) == []
 
 
+def test_cleanup_keeps_other_writers_file_after_write_failure(tmp_path, monkeypatch):
+    source = tmp_path / "gui_settings.json"
+    _write_settings(source, {"teacher_out": "D:/out"})
+    destination = tmp_path / "exported.json"
+    real_open = open
+
+    class ReplacedThenFailingStream:
+        """書き込みの直前に別の書き手が出力先を差し替え、書き込みを失敗させる模擬ストリーム。"""
+
+        def __init__(self, stream):
+            self._stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self._stream.close()
+            return False
+
+        def fileno(self):
+            return self._stream.fileno()
+
+        def write(self, _data):
+            self._stream.close()
+            destination.unlink()
+            destination.write_text("other writer", encoding="utf-8")
+            raise OSError("disk full")
+
+    def open_then_replace(path, mode, *args, **kwargs):
+        stream = real_open(path, mode, *args, **kwargs)
+        return ReplacedThenFailingStream(stream)
+
+    monkeypatch.setattr(se.os, "link", _fail_link)
+    monkeypatch.setattr(se, "open", open_then_replace, raising=False)
+
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, destination)
+
+    assert destination.read_text(encoding="utf-8") == "other writer"
+
+
 def test_export_and_import_share_size_limit(tmp_path):
     source = tmp_path / "gui_settings.json"
     overhead = len(se._encode_document({"v": ""}))

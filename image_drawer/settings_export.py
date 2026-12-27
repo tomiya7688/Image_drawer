@@ -101,12 +101,51 @@ def _encode_document(settings: dict) -> bytes:
 
 
 # {
+#   責務: [ _file_identity: ファイルの識別情報（デバイス番号と inode 相当）を作る。取れない時は None ]
+#   処理: [ 1: st_ino が0（識別不能な環境）なら None を返す 2: st_dev と st_ino の組を返す ]
+#   引数: [ info: os.stat または os.fstat の結果 ]
+#   戻り値: [ identity: (st_dev, st_ino) の組、識別できなければ None ]
+#   副作用: [ なし ]
+#   エラー: [ なし ]
+# }
+def _file_identity(info: os.stat_result) -> tuple[int, int] | None:
+    if info.st_ino == 0:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+# {
+#   責務: [ _remove_own_file: 書き込みに失敗した出力先が、自分が作ったファイルの時だけ消す ]
+#   処理: [ 1: 識別情報が無ければ消さず例外にする 2: os.stat で今の識別情報を取り、開いた時点と一致するか比べる 3: 一致した時だけ unlink する 4: 一致しなければ消さず例外にする ]
+#   引数: [ destination: 出力先, identity: 排他作成で開いた時点の識別情報（None可）, cause: 元の書き込み失敗 ]
+#   戻り値: []
+#   副作用: [ 一致した時だけ destination を削除する ]
+#   エラー: [ 識別できない、または別のファイルに変わっていた時は SettingsExportError（理由を含む） ]
+# }
+def _remove_own_file(destination: Path, identity: tuple[int, int] | None, cause: OSError) -> None:
+    if identity is None:
+        raise SettingsExportError(
+            "出力先を自分が作ったファイルと確かめられないため消しません"
+        ) from cause
+    try:
+        current = _file_identity(os.stat(destination))
+    except OSError:
+        current = None
+    if current != identity:
+        raise SettingsExportError(
+            "書き込み失敗後に出力先が別のファイルへ変わっていたため消しません"
+        ) from cause
+    with suppress(OSError):
+        destination.unlink()
+
+
+# {
 #   責務: [ _publish_new_file: 一時ファイルの内容を、既存を上書きせずに出力先として公開する ]
-#   処理: [ 1: ハードリンクで出力先を作る 2: ハードリンクが使えなければ排他作成で同じ内容を書く 3: 書き込みに失敗したら自分が作った出力先を消す ]
+#   処理: [ 1: ハードリンクで出力先を作る 2: ハードリンクが使えなければ排他作成で同じ内容を書く 3: 書き込みに失敗したら、開いた時の識別情報が一致する時だけ自分が作った出力先を消す ]
 #   引数: [ temporary: 書き込み済みの一時ファイル, destination: 出力先, data: 一時ファイルと同じ内容 ]
 #   戻り値: []
-#   副作用: [ destination を新規作成する ]
-#   エラー: [ 出力先が既にあれば FileExistsError、書けなければ OSError ]
+#   副作用: [ destination を新規作成する。書き込み失敗時は自分のファイルだけ消す ]
+#   エラー: [ 出力先が既にあれば FileExistsError、書けなければ OSError。別のファイルに変わっていた時は SettingsExportError ]
 # }
 def _publish_new_file(temporary: Path, destination: Path, data: bytes) -> None:
     try:
@@ -118,12 +157,14 @@ def _publish_new_file(temporary: Path, destination: Path, data: bytes) -> None:
         # FAT32・exFATや一部の共有フォルダはハードリンクを作れない
         pass
     stream = open(destination, "xb")
+    identity: tuple[int, int] | None = None
     try:
         with stream:
+            # 排他作成で開いた時点の識別情報を記録する（後片付けで自分のファイルか確かめる）
+            identity = _file_identity(os.fstat(stream.fileno()))
             stream.write(data)
-    except OSError:
-        with suppress(OSError):
-            destination.unlink()
+    except OSError as error:
+        _remove_own_file(destination, identity, error)
         raise
 
 
