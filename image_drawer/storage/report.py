@@ -6,6 +6,7 @@
 """
 
 import datetime
+import json
 import logging
 import os
 import stat
@@ -30,6 +31,12 @@ AUTO_KINDS = frozenset({"temp_file", "stale_lock"})
 CLEANUP_LOG = "storage_cleanup.log"
 # Windows のリパースポイント（シンボリックリンク・ジャンクション）を示すファイル属性
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# 教師描画の保存先が作ったことを示す目印のファイル名（build.py の STATE_FILE と同じ値）
+TEACHER_STATE_FILE = "state.json"
+# 目印として認める教師描画の識別子（build.py が state.json に書く output_kind と同じ値）
+TEACHER_OUTPUT_KIND = "teacher_build"
+# 目印を読む上限のバイト数（これより大きいファイルは目印として読まない）
+MARKER_MAX_BYTES = 64 * 1024
 
 
 # {
@@ -394,6 +401,33 @@ def auto_cleanup(
 
 
 # {
+#   責務: [ has_teacher_marker: 保存先が教師描画の作ったフォルダだと確かめる目印（state.json）があるかを判定する ]
+#   処理: [ 1: state.json がリンクでない通常ファイルで上限以下の大きさか確かめる 2: UTF-8のJSONとして読み、辞書であることを確かめる 3: output_kind が教師描画の識別子で、run_id が空でない文字列か確かめる ]
+#   引数: [ root: 片付けの候補になる保存先 ]
+#   戻り値: [ marked: 目印が正しく読めた時だけTrue。無い・壊れている・別の形式・読めない時はFalse ]
+#   副作用: [ なし（読み取りのみ） ]
+#   エラー: [ 読めない・壊れている場合は例外を出さずFalse を返す。理由もパスも記録しない ]
+#   補足: [ 目印の中身は識別子の確認にだけ使う。ファイルの中身は他の項目を見ない ]
+# }
+def has_teacher_marker(root: Path) -> bool:
+    marker = Path(root) / TEACHER_STATE_FILE
+    try:
+        if _is_link_like(marker) or not marker.is_file():
+            return False
+        if marker.stat().st_size > MARKER_MAX_BYTES:
+            return False
+        data = json.loads(marker.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    run_id = data.get("run_id")
+    return (
+        data.get("output_kind") == TEACHER_OUTPUT_KIND and isinstance(run_id, str) and run_id != ""
+    )
+
+
+# {
 #   責務: [ is_too_broad_root: 自動で片付けるには広すぎる保存先かを判定する ]
 #   処理: [ 1: 両方を実体のパスに解決する 2: ファイルシステムのルートなら真 3: プロジェクトのルートと同じか上位なら真 ]
 #   引数: [ root: 片付け先の候補, project_root: プロジェクトのルート ]
@@ -410,9 +444,9 @@ def is_too_broad_root(root: Path, project_root: Path) -> bool:
 
 
 # {
-#   責務: [ start_cleanup_thread: 保存先のフォルダがあれば、安全規則を確かめて別スレッドで1回片付ける（起動時と教師描画の開始時の共通処理） ]
-#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 別スレッドで片付けを1回呼ぶ 4: 失敗はログに1行だけ残す ]
-#   引数: [ root: 片付ける保存先（未指定はNone）, project_root: プロジェクトのルート, cleanup: 片付けの関数（省略時は呼ぶ時点の auto_cleanup）, exclude: 片付けないファイルのパスの集合（省略時は空。指定した時だけ片付けの関数へ渡す） ]
+#   責務: [ start_cleanup_thread: 保存先のフォルダがあれば、安全規則と目印を確かめて別スレッドで1回片付ける（起動時と教師描画の開始時の共通処理） ]
+#   処理: [ 1: 保存先が未指定か存在しなければ何もしない 2: 広すぎる保存先はログに1行残して何もしない 3: 目印が無ければ（marked が無い時は has_teacher_marker で1回だけ確かめて）ログに1行残して何もしない 4: 別スレッドで片付けを1回呼ぶ 5: 失敗はログに1行だけ残す ]
+#   引数: [ root: 片付ける保存先（未指定はNone）, project_root: プロジェクトのルート, cleanup: 片付けの関数（省略時は呼ぶ時点の auto_cleanup）, exclude: 片付けないファイルのパスの集合（省略時は空。指定した時だけ片付けの関数へ渡す）, marked: 呼び出し元が片付けの前に確かめた目印の有無（None の時はこの関数の中で確かめる。教師描画の開始時は、開始の記録を書く前の値を渡す） ]
 #   戻り値: [ thread: 開始したスレッド。何もしない時と開始できない時はNone ]
 #   副作用: [ 保存先の中の途中ファイルと止まったロックを削除する ]
 #   補足: [ 保存先の中をすべてたどるため呼び出し元とは別のスレッドで行う。ログにパスやPIDは出さない ]
@@ -422,12 +456,18 @@ def start_cleanup_thread(
     project_root: Path,
     cleanup: Callable[..., dict] | None = None,
     exclude: Collection[Path] = (),
+    marked: bool | None = None,
 ) -> threading.Thread | None:
     if root is None or not os.path.isdir(root):
         return None
     logger = logging.getLogger(__name__)
     if is_too_broad_root(root, project_root):
         logger.warning("保存先の範囲が広すぎるため、自動の片付けを行いません")
+        return None
+    # 目印は片付けの前に1回だけ確かめる。教師描画の開始時は呼び出し元が開始の記録の前に確かめた値を使う
+    is_marked = has_teacher_marker(root) if marked is None else marked
+    if not is_marked:
+        logger.info("教師描画の保存先の目印が無いため、自動の片付けを行いません")
         return None
     run_cleanup = auto_cleanup if cleanup is None else cleanup
 

@@ -51,6 +51,9 @@ def test_started_build_folder_is_cleaned_on_next_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(teacher_build.build, "finish_run", lambda *a: 0)
     settings_path = tmp_path / "data" / "gui_settings.json"
     (tmp_path / "out").mkdir()
+    # 実際の開始が書く目印を置く（begin_run は差し替えているため、ここで用意する）
+    marker = {"output_kind": "teacher_build", "state": "running", "run_id": "r"}
+    (tmp_path / "out" / "state.json").write_text(json.dumps(marker), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     model = teacher_build.TeacherBuildModel(
         remember=lambda out: settings.save_teacher_out(settings_path, out)
@@ -169,6 +172,9 @@ def test_broad_folder_is_not_cleaned(monkeypatch, tmp_path, caplog):
 def clean_with_old_files(monkeypatch, settings_path, out):
     app = pytest.importorskip("image_drawer.gui.app")
     out.mkdir(exist_ok=True)
+    # 教師描画が作った保存先だと分かる目印（片付けの対象にするための前提）
+    marker = {"output_kind": "teacher_build", "state": "completed", "run_id": "old"}
+    (out / "state.json").write_text(json.dumps(marker), encoding="utf-8")
     old = time.time() - 7200
     for name in ("list.tmp", "other.tmp"):
         (out / name).write_text("x", encoding="utf-8")

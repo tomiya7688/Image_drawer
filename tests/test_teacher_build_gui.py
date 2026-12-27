@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from PIL import Image
 from image_drawer.dataset.cli import main as dataset_main  # image-drawer-dataset の入口
 from image_drawer.gui import teacher_build
 from image_drawer.gui.teacher_build import TeacherBuildModel
+from image_drawer.storage.report import TEACHER_OUTPUT_KIND
 from image_drawer.storage import report
 from image_drawer.teacher import build
 
@@ -141,6 +143,18 @@ def test_model_start_failure_reports_reason_instead_of_running(tmp_path):
 #   引数: [ monkeypatch: 差し替え, fails: 偽物が例外を出すか ]
 #   戻り値: [ calls: 呼ばれた保存先の一覧 ]
 # }
+# {
+#   責務: [ _mark_output: 教師描画が作った保存先だと分かる目印（前の実行の state.json）を置く ]
+#   処理: [ 1: 保存先を作る 2: 識別子を持つ state.json を書く ]
+#   引数: [ out: 保存先 ]
+#   戻り値: [ なし ]
+# }
+def _mark_output(out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    marker = {"output_kind": TEACHER_OUTPUT_KIND, "state": "completed", "run_id": "old"}
+    (out / "state.json").write_text(json.dumps(marker), encoding="utf-8")
+
+
 def _record_cleanup(monkeypatch, fails: bool = False) -> list:
     calls: list = []
 
@@ -170,11 +184,33 @@ def _record_cleanup(monkeypatch, fails: bool = False) -> list:
 def test_model_start_cleans_output_once(tmp_path, monkeypatch, fails):
     listing = _listing(tmp_path, 1)
     out = tmp_path / "out"
+    _mark_output(out)
     calls = _record_cleanup(monkeypatch, fails)
     model = TeacherBuildModel()
     assert model.start(listing, out, SIDE, 1) is True
     assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
     assert calls == [out]
+
+
+# {
+#   責務: [ test_model_start_does_not_clean_unmarked_output: 目印の無い保存先（教師描画が作っていないフォルダ）は、開始しても古い.tmpに触れないことを確かめる ]
+#   処理: [ 1: 目印の無い保存先に古い.tmpを置く 2: 開始して完了を待つ 3: .tmpが残り、開始の記録に目印の識別子が入ることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_model_start_does_not_clean_unmarked_output(tmp_path):
+    listing = _listing(tmp_path, 1)
+    out = tmp_path / "out"
+    out.mkdir()
+    other = out / "other.tmp"
+    other.write_bytes(b"partial")
+    os.utime(other, (0, 0))
+    model = TeacherBuildModel()
+    assert model.start(listing, out, SIDE, 1) is True
+    assert _wait_finished(model) == {"event": "finished", "code": build.EXIT_COMPLETED}
+    assert other.exists()
+    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    assert state["output_kind"] == TEACHER_OUTPUT_KIND
 
 
 # {
@@ -219,7 +255,7 @@ def test_model_rejected_start_does_not_clean(tmp_path, monkeypatch):
 # }
 def test_model_start_keeps_list_file_in_output(tmp_path):
     out = tmp_path / "out"
-    out.mkdir()
+    _mark_output(out)
     listing = out / "list.tmp"
     listing.write_bytes(_listing(tmp_path, 1).read_bytes())
     other = out / "other.tmp"
