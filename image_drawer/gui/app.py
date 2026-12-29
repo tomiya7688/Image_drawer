@@ -253,6 +253,7 @@ class GenerationView(ttk.Frame):
         carried: dict[str, Any] | None = None,
     ):
         super().__init__(master)
+        self._poll_id = None
         self.controller = controller
         self.replay = replay
         self.entries: dict[str, tk.StringVar] = {}
@@ -287,7 +288,7 @@ class GenerationView(ttk.Frame):
             self._restore(carried)
         # 作り直す前の画面の進行表示は止まるので、進行中ならこの画面で再開する
         if isinstance(controller.state, Generating):
-            self.after(POLL_INTERVAL_MS, self._poll)
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
 
     # {
     #   責務: [ snapshot: 作り直しに備えて入力と表示を取り出す ]
@@ -336,7 +337,7 @@ class GenerationView(ttk.Frame):
             request, Path(self.entries["out_dir"].get()), ai_mark=self.ai_mark.get()
         )
         if started:
-            self.after(POLL_INTERVAL_MS, self._poll)
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
 
     # {
     #   責務: [ _poll: 生成の通知を取り込み、画面の状態行を更新する ]
@@ -345,13 +346,20 @@ class GenerationView(ttk.Frame):
     #   戻り値: [ なし ]
     #   副作用: [ 状態行の更新、再生画面の表示、次回の確認の予約 ]
     # }
+    def destroy(self) -> None:
+        if self._poll_id is not None:
+            self.after_cancel(self._poll_id)
+            self._poll_id = None
+        super().destroy()
+
     def _poll(self) -> None:
+        self._poll_id = None
         if not self.winfo_exists():
             return
         state = self.controller.poll()
         if isinstance(state, Generating):
             self.status.config(text=f"生成中: {state.accepted_actions}件 {state.stage_id or ''}")
-            self.after(POLL_INTERVAL_MS, self._poll)
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
         elif isinstance(state, GenerationComplete):
             self.status.config(text="完成")
             self.replay.open_path(str(state.episode_path), policy_trained=state.policy_trained)
