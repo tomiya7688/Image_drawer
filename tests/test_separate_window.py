@@ -72,3 +72,32 @@ def test_invalid_transitions_raise():
 )
 def test_insertion_index_clamps_to_tab_range(tab_count, remembered, expected):
     assert sw.insertion_index(tab_count, remembered) == expected
+
+
+def test_detach_build_failure_keeps_original_tab(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from image_drawer.gui import detachable_tab as module
+
+    tab = module.DetachableTab.__new__(module.DetachableTab)
+    tab.tabs = MagicMock()
+    tab.tabs.index.return_value = 1
+    tab.frame = MagicMock()
+    tab.state = sw.TabPlacement("generation")
+    tab.window = None
+    tab.text = "生成"
+    tab.snapshot = MagicMock(return_value={})
+    tab.build = MagicMock(side_effect=RuntimeError("build failed"))
+    window = MagicMock()
+    monkeypatch.setattr(module.tk, "Toplevel", MagicMock(return_value=window))
+    monkeypatch.setattr(module.ttk, "Frame", MagicMock())
+    monkeypatch.setattr(module.ttk, "Button", MagicMock())
+
+    with pytest.raises(RuntimeError):
+        tab.detach()
+
+    assert not tab.is_detached
+    assert tab.window is None
+    tab.tabs.forget.assert_not_called()
+    tab.frame.destroy.assert_not_called()
+    window.destroy.assert_called_once()
