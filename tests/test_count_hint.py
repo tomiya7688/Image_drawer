@@ -87,3 +87,9 @@ def test_thresholds_match_scale_contract() -> None:
 
     assert MIN_IMAGE_COUNT == smoke["min_images"]
     assert TARGET_IMAGE_COUNT == contract["initial_recommended_image_count"]
+
+
+@pytest.mark.parametrize("value", [True, 1.5, float("nan"), "10", None])
+def test_non_integer_count_is_rejected(value: object) -> None:
+    with pytest.raises(TypeError):
+        count_hint(value)

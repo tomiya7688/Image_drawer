@@ -47,21 +47,23 @@ class CountHint:
 #   ]
 # }
 def count_hint(image_count: int) -> CountHint:
+    if type(image_count) is not int:
+        raise TypeError("image_count must be an integer")
     if image_count < 0:
         raise ValueError("image_count must not be negative")
     if image_count < MIN_IMAGE_COUNT:
         level = "insufficient"
         message = (
             f"不足: 画像は{image_count}枚です。"
-            f"動作の検証には、あと{MIN_IMAGE_COUNT - image_count}枚必要です。"
+            f"動作確認の計画値まで、あと{MIN_IMAGE_COUNT - image_count}枚です。"
         )
     elif image_count < TARGET_IMAGE_COUNT:
         level = "adequate"
         message = (
-            f"適正: 画像は{image_count}枚です。動作の検証に使えます。"
+            f"動作確認の計画値に到達: 画像は{image_count}枚です。"
             f"初期目標の{TARGET_IMAGE_COUNT}枚には、あと{TARGET_IMAGE_COUNT - image_count}枚です。"
         )
     else:
         level = "sufficient"
-        message = f"十分: 画像は{image_count}枚で、初期目標の{TARGET_IMAGE_COUNT}枚に届いています。"
+        message = f"初期目標に到達: 画像は{image_count}枚で、計画値の{TARGET_IMAGE_COUNT}枚に届いています。"
     return CountHint(image_count=image_count, level=level, message=message + _DISCLAIMER)
