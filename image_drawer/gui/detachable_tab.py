@@ -93,18 +93,25 @@ class DetachableTab:
     def detach(self) -> None:
         index = self.tabs.index(self.frame)
         carried = self.snapshot(self.frame)
-        self.state = sw.detach(self.state, index)
-        self.tabs.forget(self.frame)
+        next_state = sw.detach(self.state, index)
+        window = tk.Toplevel(self.tabs.winfo_toplevel())
+        try:
+            window.title(f"{self.text} - Image Drawer")
+            window.geometry(WINDOW_GEOMETRY)
+            window.protocol("WM_DELETE_WINDOW", self.reattach)
+            header = ttk.Frame(window)
+            header.pack(fill="x")
+            ttk.Button(header, text="タブに戻す", command=self.reattach).pack(side="right")
+            frame = self.build(window, carried)
+            frame.pack(fill="both", expand=True)
+            self.tabs.forget(self.frame)
+        except Exception:
+            window.destroy()
+            raise
         self.frame.destroy()
-        self.window = tk.Toplevel(self.tabs.winfo_toplevel())
-        self.window.title(f"{self.text} - Image Drawer")
-        self.window.geometry(WINDOW_GEOMETRY)
-        self.window.protocol("WM_DELETE_WINDOW", self.reattach)
-        header = ttk.Frame(self.window)
-        header.pack(fill="x")
-        ttk.Button(header, text="タブに戻す", command=self.reattach).pack(side="right")
-        self.frame = self.build(self.window, carried)
-        self.frame.pack(fill="both", expand=True)
+        self.window = window
+        self.frame = frame
+        self.state = next_state
         self._notify()
 
     # {
@@ -121,13 +128,19 @@ class DetachableTab:
         if not self.is_detached or self.window is None:
             return
         carried = self.snapshot(self.frame)
-        self.frame.destroy()
-        self.window.destroy()
-        self.window = None
-        self.frame = self.build(self.tabs, carried)
         index = sw.insertion_index(len(self.tabs.tabs()), self.state.index)
-        self.state = sw.reattach(self.state)
-        self.tabs.insert(index, self.frame, text=self.text)
+        next_state = sw.reattach(self.state)
+        frame = self.build(self.tabs, carried)
+        try:
+            self.tabs.insert(index, frame, text=self.text)
+        except Exception:
+            frame.destroy()
+            raise
+        window = self.window
+        self.frame = frame
+        self.window = None
+        self.state = next_state
+        window.destroy()
         self.tabs.select(index)
         self._notify()
 
