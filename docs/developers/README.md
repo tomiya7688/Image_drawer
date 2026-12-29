@@ -50,6 +50,7 @@
 - [プロンプト解釈部の調査](prompt_interpreter_survey.md)：他モデルのテキスト条件付けの調査と、解釈部の強化方針。
 - [AI生成の表示（AI mark）](design_ai_mark.md)：生成PNGにAI生成であることを示すtEXtを入れる設計（F48）。
 - [完了通知（F23）](design_completion_notice.md)：生成完了時に完了音を鳴らす設計（F23）。
+- [画像数の目安（F05）](design_image_count_hint.md)：画像の枚数から不足・適正・十分の目安を返す設計。
 - [既存コードと設計の整合監査](design_audit.md)：再利用できる機能、直す契約、未実装の一覧（S0当時の記録）。
 
 ## 設計
