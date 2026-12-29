@@ -4,7 +4,9 @@
 PIDの生死は注入し、実際のプロセスには依存しない。時刻も注入する。
 """
 
+import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -12,9 +14,13 @@ import pytest
 from image_drawer.storage import report
 from image_drawer.storage.report import (
     CLEANUP_LOG,
+    TEACHER_OUTPUT_KIND,
+    TEACHER_STATE_FILE,
     auto_cleanup,
     collect_auto_targets,
     delete_auto_targets,
+    has_teacher_marker,
+    start_cleanup_thread,
 )
 
 # 停止したままのロックに書くテスト用のPID（実在を仮定しない）
@@ -320,3 +326,175 @@ def test_excluded_file_is_kept(tmp_path: Path) -> None:
     assert listing.exists()
     assert not other.exists()
     assert len(result["deleted"]) == 1
+
+
+# {
+#   責務: [ _valid_marker: 教師描画の目印として正しい state.json の中身を作る ]
+#   処理: [ 1: 識別子と実行IDを持つ辞書を作る 2: UTF-8のJSONのバイト列にする ]
+#   引数: [ なし ]
+#   戻り値: [ data: 目印の中身のバイト列 ]
+# }
+def _valid_marker() -> bytes:
+    return json.dumps(
+        {"output_kind": TEACHER_OUTPUT_KIND, "state": "completed", "run_id": "r1"}
+    ).encode("utf-8")
+
+
+# {
+#   責務: [ test_marker_is_trusted_only_when_valid: 目印は形式・識別子・実行IDが揃った時だけ有効と判定されることを確かめる ]
+#   処理: [ 1: 状態ごとの state.json を作る（無い場合は作らない） 2: has_teacher_marker の結果を確かめる ]
+#   引数: [ tmp_path: 作業場所, content: state.json の中身（Noneは無し）, expected: 期待値 ]
+#   戻り値: [ なし ]
+# }
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (None, False),
+        (_valid_marker(), True),
+        (b"{not json", False),
+        (b"[1]", False),
+        (b'{"state": "running", "run_id": "r"}', False),
+        (b'{"output_kind": "other_app", "run_id": "r"}', False),
+        (b'{"output_kind": "teacher_build", "run_id": ""}', False),
+        (b'{"output_kind": "teacher_build", "run_id": 7}', False),
+        (b"\xff\xfe\x00", False),
+    ],
+)
+def test_marker_is_trusted_only_when_valid(tmp_path: Path, content, expected: bool) -> None:
+    if content is not None:
+        (tmp_path / TEACHER_STATE_FILE).write_bytes(content)
+    assert has_teacher_marker(tmp_path) is expected
+
+
+# {
+#   責務: [ test_oversized_marker_is_not_read: 上限より大きい state.json は目印として読まないことを確かめる ]
+#   処理: [ 1: 正しい目印に上限を超える余白を付ける 2: has_teacher_marker が False になることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_oversized_marker_is_not_read(tmp_path: Path) -> None:
+    padding = b"x" * report.MARKER_MAX_BYTES
+    (tmp_path / TEACHER_STATE_FILE).write_bytes(
+        b'{"output_kind": "teacher_build", "run_id": "r", "pad": "' + padding + b'"}'
+    )
+    assert has_teacher_marker(tmp_path) is False
+
+
+# {
+#   責務: [ test_deeply_nested_marker_is_not_trusted: 上限内でも入れ子が極端に深い state.json を、例外を出さずに目印なしとして扱うことを確かめる ]
+#   処理: [ 1: 正しい目印の run_id の中に深さ100000の入れ子を書く（上限を超えるため、サイズ超過の経路で止まる）2: 上限内の深さ30000の入れ子を書き、解析で RecursionError になる経路でも False になることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_deeply_nested_marker_is_not_trusted(tmp_path: Path) -> None:
+    head = b'{"output_kind": "teacher_build", "run_id": "r", "deep": '
+    deep_100000 = b"[" * 100000 + b"]" * 100000
+    (tmp_path / TEACHER_STATE_FILE).write_bytes(head + deep_100000 + b"}")
+    assert has_teacher_marker(tmp_path) is False
+
+    deep_30000 = b"[" * 30000 + b"]" * 30000
+    (tmp_path / TEACHER_STATE_FILE).write_bytes(head + deep_30000 + b"}")
+    assert len(head + deep_30000) + 1 <= report.MARKER_MAX_BYTES
+    assert has_teacher_marker(tmp_path) is False
+
+
+# {
+#   責務: [ test_symlink_marker_is_not_trusted: 目印がリンクの時は、中身が正しくても目印として扱わないことを確かめる ]
+#   処理: [ 1: 正しい目印を別の場所に作る 2: state.json をそこへのリンクにする（作れない環境は skip） 3: has_teacher_marker が False になることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_symlink_marker_is_not_trusted(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(_valid_marker())
+    root = tmp_path / "root"
+    root.mkdir()
+    try:
+        os.symlink(outside, root / TEACHER_STATE_FILE)
+    except OSError:
+        pytest.skip("シンボリックリンクを作る権限がありません")
+    assert has_teacher_marker(root) is False
+
+
+# {
+#   責務: [ test_cleanup_without_marker_does_nothing: 目印の無い保存先では、古い.tmpに触れず片付けを始めないことを確かめる ]
+#   処理: [ 1: 古い.tmpを作る 2: 目印なしで start_cleanup_thread を呼ぶ 3: スレッドが無く、片付けが呼ばれず、ファイルが残ることを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_cleanup_without_marker_does_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    old = root / "old.png.tmp"
+    _write(old, b"partial", mtime=time.time() - 7200)
+    calls: list = []
+
+    def fake(path, exclude=()):
+        calls.append(path)
+        return {"deleted": [], "skipped": 0, "errors": 0}
+
+    thread = start_cleanup_thread(root, tmp_path / "project", fake)
+    assert thread is None
+    assert calls == []
+    assert old.exists()
+
+
+# {
+#   責務: [ test_cleanup_with_marker_deletes_only_old_temp: 目印がある保存先では、古い.tmpだけ消えることを確かめる ]
+#   処理: [ 1: 目印と古い.tmpと新しい.tmpを作る 2: 本物の片付けで start_cleanup_thread を呼び終わるまで待つ 3: 古い方だけ消えたことを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_cleanup_with_marker_deletes_only_old_temp(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    _write(root / TEACHER_STATE_FILE, _valid_marker())
+    old = root / "old.png.tmp"
+    recent = root / "recent.png.tmp"
+    _write(old, b"partial", mtime=time.time() - 7200)
+    _write(recent, b"partial", mtime=time.time())
+    thread = start_cleanup_thread(root, tmp_path / "project")
+    assert thread is not None
+    thread.join(timeout=5)
+    assert not old.exists()
+    assert recent.exists()
+    assert (root / TEACHER_STATE_FILE).exists()
+
+
+# {
+#   責務: [ test_marked_flag_from_caller_is_used: 呼び出し元が確かめた目印の値を、その後の state.json の書き換えに左右されずに使うことを確かめる ]
+#   処理: [ 1: 目印なしで marked=True を渡すと片付けが呼ばれることを確かめる 2: 目印ありで marked=False を渡すと呼ばれないことを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_marked_flag_from_caller_is_used(tmp_path: Path) -> None:
+    calls: list = []
+
+    def fake(path, exclude=()):
+        calls.append(path)
+        return {"deleted": [], "skipped": 0, "errors": 0}
+
+    unmarked = tmp_path / "unmarked"
+    unmarked.mkdir()
+    thread = start_cleanup_thread(unmarked, tmp_path / "project", fake, marked=True)
+    assert thread is not None
+    thread.join(timeout=5)
+    assert calls == [unmarked]
+
+    marked = tmp_path / "marked"
+    _write(marked / TEACHER_STATE_FILE, _valid_marker())
+    assert start_cleanup_thread(marked, tmp_path / "project", fake, marked=False) is None
+    assert calls == [unmarked]
+
+
+# {
+#   責務: [ test_marked_folder_under_broad_root_is_not_cleaned: 目印があっても広すぎる保存先では片付けないことを確かめる ]
+#   処理: [ 1: 目印と古い.tmpを保存先に作る 2: 保存先をプロジェクトのルートと同じにして start_cleanup_thread を呼ぶ 3: 何も消えず、スレッドが無いことを確かめる ]
+#   引数: [ tmp_path: 作業場所 ]
+#   戻り値: [ なし ]
+# }
+def test_marked_folder_under_broad_root_is_not_cleaned(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _write(root / TEACHER_STATE_FILE, _valid_marker())
+    old = root / "old.png.tmp"
+    _write(old, b"partial", mtime=time.time() - 7200)
+    assert start_cleanup_thread(root, root) is None
+    assert old.exists()
