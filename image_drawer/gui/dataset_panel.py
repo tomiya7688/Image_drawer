@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from image_drawer.dataset.count_hint import count_hint
 from image_drawer.dataset import (
     DatasetManifest,
     ExtractorRegistry,
@@ -67,6 +68,11 @@ class DatasetSummary:
     captioner: str
     quality_issues: int
     rows: tuple[ImageRow, ...]
+
+    @property
+    def count_guidance(self) -> str:
+        """登録画像数を検証規模の計画値と比較する。"""
+        return count_hint(self.images).message
 
 
 def summarize_dataset(dataset_dir: Path) -> DatasetSummary:

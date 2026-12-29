@@ -442,9 +442,11 @@ class DatasetView(ttk.Frame):
         elif isinstance(state, RegistrationDone):
             summary = state.summary
             self.status.config(
-                text=f"登録{state.report.added} 重複{state.report.duplicates} "
-                f"警告{summary.quality_issues} 更新されたcache_key{state.updated_cache_keys} "
-                f"hash {summary.dataset_hash[:12]}"
+                text=(
+                    f"登録{state.report.added} 重複{state.report.duplicates} "
+                    f"警告{summary.quality_issues} 更新されたcache_key{state.updated_cache_keys} "
+                    f"hash {summary.dataset_hash[:12]} / {summary.count_guidance}"
+                )
             )
             self.rows.delete(0, "end")
             for row in summary.rows:
