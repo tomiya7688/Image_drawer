@@ -50,10 +50,10 @@ def is_secret_key(key: str) -> bool:
 #   エラー: [ 壊れたJSONや辞書でない内容は SettingsExportError ]
 # }
 def _read_source_settings(source: Path) -> dict:
-    if not source.exists():
-        return {}
     try:
         data = json.loads(source.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError, RecursionError) as error:
         raise SettingsExportError("設定ファイルを読めません") from error
     if not isinstance(data, dict):

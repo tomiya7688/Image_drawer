@@ -377,3 +377,16 @@ def test_non_finite_numbers_are_excluded(tmp_path):
         encoding="utf-8",
     )
     assert se.import_settings(hand_made) == {}
+
+
+def test_unreadable_source_is_not_exported(tmp_path, monkeypatch):
+    source = tmp_path / "settings.json"
+    destination = tmp_path / "export.json"
+
+    def deny_read(self, *args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(type(source), "read_text", deny_read)
+    with pytest.raises(se.SettingsExportError):
+        se.export_settings(source, destination)
+    assert not destination.exists()
