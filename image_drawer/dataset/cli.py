@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from image_drawer.dataset.count_hint import count_hint
 from image_drawer.dataset import DatasetManifest, create_default_registry, register_images
 from image_drawer.dataset.prompting_adapters import register_prompting_extractors
 from image_drawer.dataset.upload_plan import plan_upload
@@ -108,6 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 json.dumps(
                     {
                         "images": len(manifest.images),
+                        "count_guidance": count_hint(len(manifest.images)).message,
                         "splits": splits,
                         "dataset_hash": manifest.dataset_hash,
                         "tagger": manifest.tagger.id,

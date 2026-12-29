@@ -446,6 +446,7 @@ class DatasetView(ttk.Frame):
                 f"警告{summary.quality_issues} 更新されたcache_key{state.updated_cache_keys} "
                 f"hash {summary.dataset_hash[:12]}"
             )
+            self.status.config(text=f"{self.status.cget('text')} / {summary.count_guidance}")
             self.rows.delete(0, "end")
             for row in summary.rows:
                 self.rows.insert("end", f"{row.image_id} [{row.split}] {row.training_prompt}")

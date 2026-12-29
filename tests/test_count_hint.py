@@ -93,3 +93,10 @@ def test_thresholds_match_scale_contract() -> None:
 def test_non_integer_count_is_rejected(value: object) -> None:
     with pytest.raises(TypeError):
         count_hint(value)
+
+
+def test_dataset_summary_guidance_uses_registered_count():
+    from image_drawer.gui.dataset_panel import DatasetSummary
+
+    summary = DatasetSummary(10, {}, "hash", "tag", "caption", 0, ())
+    assert summary.count_guidance == count_hint(10).message
