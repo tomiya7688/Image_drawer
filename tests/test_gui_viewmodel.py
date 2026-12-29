@@ -565,6 +565,11 @@ def test_generation_view_checkbox_is_off_by_default_and_passed_on_generate(tmp_p
     calls: list[dict] = []
 
     class RecordingController:
+        def __init__(self):
+            from image_drawer.gui.controller import GenerationIdle
+
+            self.state = GenerationIdle()
+
         policies = scripted_registry()
 
         def start(self, request, out_dir, **kwargs):

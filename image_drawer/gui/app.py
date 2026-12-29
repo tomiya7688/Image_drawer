@@ -11,6 +11,7 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
+from typing import Any
 
 from image_drawer.gui import settings as gui_settings
 from image_drawer.gui.controller import (
@@ -21,6 +22,7 @@ from image_drawer.gui.controller import (
     Generating,
 )
 
+from image_drawer.gui.detachable_tab import DetachableTab
 from image_drawer.gui.dataset_panel import (
     DatasetPanelModel,
     Registering,
@@ -233,8 +235,25 @@ class ReplayView(ttk.Frame):
 #   責務: [ GenerationView: 生成画面(G2)。入力欄・生成・停止。生成はGenerationControllerが別スレッドで行う ]
 # }
 class GenerationView(ttk.Frame):
-    def __init__(self, master: tk.Misc, controller: GenerationController, replay: ReplayView):
+    # {
+    #   責務: [ __init__: 生成画面を組み立てる。別窓との往復では入力と進行中の表示を引き継ぐ ]
+    #   処理: [
+    #     1: 入力欄・方策・印の選択・ボタンを作る
+    #     2: 引き継ぎ値があれば入力欄へ戻す
+    #     3: 生成が進行中なら、この画面で進行表示を再開する
+    #   ]
+    #   引数: [ master: 置き場所, controller: 生成の状態を持つ控え, replay: 完成時に開く再生画面, carried: 作り直し前の入力（省略可） ]
+    #   戻り値: [ なし ]
+    # }
+    def __init__(
+        self,
+        master: tk.Misc,
+        controller: GenerationController,
+        replay: ReplayView,
+        carried: dict[str, Any] | None = None,
+    ):
         super().__init__(master)
+        self._poll_id = None
         self.controller = controller
         self.replay = replay
         self.entries: dict[str, tk.StringVar] = {}
@@ -265,6 +284,39 @@ class GenerationView(ttk.Frame):
         ttk.Button(buttons, text="停止", command=controller.stop).pack(side="left")
         self.status = ttk.Label(self, text="待機中")
         self.status.pack(anchor="w")
+        if carried is not None:
+            self._restore(carried)
+        # 作り直す前の画面の進行表示は止まるので、進行中ならこの画面で再開する
+        if isinstance(controller.state, Generating):
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
+
+    # {
+    #   責務: [ snapshot: 作り直しに備えて入力と表示を取り出す ]
+    #   処理: [ 1: 入力欄・方策・印・状態行の値を辞書にまとめる ]
+    #   引数: [ なし ]
+    #   戻り値: [ carried: 引き継ぎ値 ]
+    # }
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "entries": {label: var.get() for label, var in self.entries.items()},
+            "policy": self.policy.get(),
+            "ai_mark": self.ai_mark.get(),
+            "status": str(self.status.cget("text")),
+        }
+
+    # {
+    #   責務: [ _restore: 引き継ぎ値を画面へ戻す ]
+    #   処理: [ 1: 入力欄・方策・印・状態行へ値を入れる ]
+    #   引数: [ carried: snapshot が返した値 ]
+    #   戻り値: [ なし ]
+    # }
+    def _restore(self, carried: dict[str, Any]) -> None:
+        for label, value in carried.get("entries", {}).items():
+            if label in self.entries:
+                self.entries[label].set(value)
+        self.policy.set(carried.get("policy", self.policy.get()))
+        self.ai_mark.set(bool(carried.get("ai_mark", False)))
+        self.status.config(text=carried.get("status", "待機中"))
 
     def generate(self) -> None:
         try:
@@ -285,13 +337,29 @@ class GenerationView(ttk.Frame):
             request, Path(self.entries["out_dir"].get()), ai_mark=self.ai_mark.get()
         )
         if started:
-            self.after(POLL_INTERVAL_MS, self._poll)
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
+
+    # {
+    #   責務: [ _poll: 生成の通知を取り込み、画面の状態行を更新する ]
+    #   処理: [ 1: この画面が作り直されて破棄済みなら何もせず終える（通知を取り込まない） 2: 生成中なら次の確認を予約する 3: 完了・未完成・失敗は状態行と再生画面へ反映する ]
+    #   引数: [ なし ]
+    #   戻り値: [ なし ]
+    #   副作用: [ 状態行の更新、再生画面の表示、次回の確認の予約 ]
+    # }
+    def destroy(self) -> None:
+        if self._poll_id is not None:
+            self.after_cancel(self._poll_id)
+            self._poll_id = None
+        super().destroy()
 
     def _poll(self) -> None:
+        self._poll_id = None
+        if not self.winfo_exists():
+            return
         state = self.controller.poll()
         if isinstance(state, Generating):
             self.status.config(text=f"生成中: {state.accepted_actions}件 {state.stage_id or ''}")
-            self.after(POLL_INTERVAL_MS, self._poll)
+            self._poll_id = self.after(POLL_INTERVAL_MS, self._poll)
         elif isinstance(state, GenerationComplete):
             self.status.config(text="完成")
             self.replay.open_path(str(state.episode_path), policy_trained=state.policy_trained)
@@ -405,18 +473,41 @@ def _teacher_tab_frame(tabs: ttk.Notebook) -> ttk.Frame | None:
 
 # {
 #   責務: [ build_main_window: ウィンドウとタブ（Replay・生成・Dataset・教師描画）を組み立て、Replay画面を返す ]
-#   処理: [ 1: Replayを必ず置く 2: 生成とDatasetを置く 3: 教師描画は依存が揃う時だけ置く ]
+#   処理: [ 1: 切り替え用の並びを上に置く 2: Replayを必ず置く 3: 生成は別窓へ切り離せるタブとして置く 4: Datasetを置く 5: 教師描画は依存が揃う時だけ置く ]
 #   引数: [ root: ウィンドウ, policies: 生成に使う方策の登録（省略時は既定） ]
 #   戻り値: [ replay: Replay画面 ]
+#   副作用: [ 生成タブの切り離し・戻しボタンを作る ]
 # }
 def build_main_window(root: tk.Tk, policies: PolicyRegistry | None = None) -> ReplayView:
     root.title("Image Drawer")
+    bar = ttk.Frame(root)
+    bar.pack(fill="x")
     tabs = ttk.Notebook(root)
     tabs.pack(fill="both", expand=True)
     replay = ReplayView(tabs)
     tabs.add(replay, text="Replay")
     registry = policies if policies is not None else default_policies([], None)
-    tabs.add(GenerationView(tabs, GenerationController(registry), replay), text="生成")
+    controller = GenerationController(registry)
+    detach_button = ttk.Button(bar, text="生成を別窓で開く")
+
+    # 別窓の表示と切り替えボタンの文言を合わせる
+    def _on_change(detached: bool) -> None:
+        detach_button.config(text="生成をタブに戻す" if detached else "生成を別窓で開く")
+
+    generation_tab = DetachableTab(
+        tabs,
+        "generation",
+        "生成",
+        lambda master, carried: GenerationView(master, controller, replay, carried),
+        lambda view: view.snapshot(),
+        on_change=_on_change,
+    )
+    detach_button.config(
+        command=lambda: (
+            generation_tab.reattach() if generation_tab.is_detached else generation_tab.detach()
+        )
+    )
+    detach_button.pack(side="left", padx=4, pady=2)
     tabs.add(DatasetView(tabs, DatasetPanelModel()), text="Dataset")
     # 設定タブ: 保存容量のセクション（削除はせず表示だけ）
     tabs.add(StoragePanel(tabs), text="設定")
