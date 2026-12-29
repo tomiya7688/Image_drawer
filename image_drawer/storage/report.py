@@ -402,7 +402,7 @@ def auto_cleanup(
 
 # {
 #   責務: [ has_teacher_marker: 保存先が教師描画の作ったフォルダだと確かめる目印（state.json）があるかを判定する ]
-#   処理: [ 1: state.json がリンクでない通常ファイルで上限以下の大きさか確かめる 2: UTF-8のJSONとして読み、辞書であることを確かめる 3: output_kind が教師描画の識別子で、run_id が空でない文字列か確かめる ]
+#   処理: [ 1: state.json がリンクでない通常ファイルか確かめ、上限付きで読む 2: UTF-8のJSONとして読み、辞書であることを確かめる 3: output_kind が教師描画の識別子で、run_id が空でない文字列か確かめる ]
 #   引数: [ root: 片付けの候補になる保存先 ]
 #   戻り値: [ marked: 目印が正しく読めた時だけTrue。無い・壊れている・別の形式・読めない時はFalse ]
 #   副作用: [ なし（読み取りのみ） ]
@@ -414,13 +414,15 @@ def has_teacher_marker(root: Path) -> bool:
     try:
         if _is_link_like(marker) or not marker.is_file():
             return False
-        if marker.stat().st_size > MARKER_MAX_BYTES:
-            return False
     except OSError:
         return False
     try:
         # 入れ子が深いJSONはRecursionErrorになるため、解析の例外はすべて目印なしとして扱う
-        data = json.loads(marker.read_bytes().decode("utf-8"))
+        with marker.open("rb") as stream:
+            raw = stream.read(MARKER_MAX_BYTES + 1)
+        if len(raw) > MARKER_MAX_BYTES:
+            return False
+        data = json.loads(raw.decode("utf-8"))
     except Exception:
         return False
     if not isinstance(data, dict):
