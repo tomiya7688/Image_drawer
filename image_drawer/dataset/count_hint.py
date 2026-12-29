@@ -60,7 +60,7 @@ def count_hint(image_count: int) -> CountHint:
     elif image_count < TARGET_IMAGE_COUNT:
         level = "adequate"
         message = (
-            f"動作確認の計画値に到達: 画像は{image_count}枚です。"
+            f"動作確認の計画下限に到達: 画像は{image_count}枚です。"
             f"初期目標の{TARGET_IMAGE_COUNT}枚には、あと{TARGET_IMAGE_COUNT - image_count}枚です。"
         )
     else:
