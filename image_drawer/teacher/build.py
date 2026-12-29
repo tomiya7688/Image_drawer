@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence
 
 from image_drawer.dataset.normalize import load_normalized
+from image_drawer.storage.report import TEACHER_OUTPUT_KIND
 from image_drawer.teacher.painter import TeacherPainter
 
 # 描画結果に影響するファイルだけを版の指紋にする（GUI・CLI・保存処理を変えても、保存済みの結果は無効にしない）。
@@ -323,7 +324,13 @@ def begin_run(paths: Sequence[str], side: int, out: Path, workers: int, limit: i
         # 開始の記録が世代の境界。これ以後の停止要求は、この実行ID専用の宛先へ書かれる
         _write_json(
             out / STATE_FILE,
-            {"state": "running", "run_id": run_id, "pid": os.getpid(), "images": len(jobs)},
+            {
+                "output_kind": TEACHER_OUTPUT_KIND,
+                "state": "running",
+                "run_id": run_id,
+                "pid": os.getpid(),
+                "images": len(jobs),
+            },
         )
         _remove_other_controls(out, run_id)
     except BaseException:
@@ -537,7 +544,12 @@ def abort_run(handle: RunHandle, error: BaseException) -> None:
     with contextlib.suppress(Exception):
         _write_json(
             handle.out / STATE_FILE,
-            {"state": "error", "run_id": handle.run_id, "error": type(error).__name__},
+            {
+                "output_kind": TEACHER_OUTPUT_KIND,
+                "state": "error",
+                "run_id": handle.run_id,
+                "error": type(error).__name__,
+            },
         )
     with contextlib.suppress(Exception):
         _release_lock(handle.lock, handle.token)
@@ -589,7 +601,10 @@ def _run_and_record(handle: RunHandle, emit: Callable[[dict], None]) -> int:
     with (out / FAILED_FILE).open("w", encoding="utf-8") as fh:
         for r in outcome["failed"]:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    _write_json(out / STATE_FILE, {"state": state, "run_id": run_id, **summary})
+    _write_json(
+        out / STATE_FILE,
+        {"output_kind": TEACHER_OUTPUT_KIND, "state": state, "run_id": run_id, **summary},
+    )
     emit({"event": "summary", **summary})
     return code
 

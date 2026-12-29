@@ -75,6 +75,8 @@ class TeacherBuildModel:
         # 前の実行の残りイベントを、新しい実行の表示へ混ぜないため空にする
         while not self.events.empty():
             self.events.get_nowait()
+        # 目印は開始の記録（state.json）を書く前に1回だけ確かめる。書いた後では、どの保存先も目印があるように見えるため
+        marked = report.has_teacher_marker(out)
         try:
             handle = build.begin_run(paths, side, out, workers, 0)
         except OSError as exc:
@@ -84,12 +86,12 @@ class TeacherBuildModel:
 
         # {
         #   責務: [ work: 途中ファイルを片付けてから、受理済みの実行を描画する ]
-        #   処理: [ 1: 一覧ファイルを除外に指定して _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
+        #   処理: [ 1: 開始前に確かめた目印の有無と一覧ファイルの除外を指定して _clean_output を呼ぶ 2: finish_run を呼び、結果をキューへ積む ]
         #   引数: [ なし ]
         #   戻り値: [ なし ]
         # }
         def work() -> None:
-            self._clean_output(out, list_file)
+            self._clean_output(out, list_file, marked)
             try:
                 code = build.finish_run(handle, self.events.put)
                 self.events.put({"event": "finished", "code": code})
@@ -115,14 +117,16 @@ class TeacherBuildModel:
 
     # {
     #   責務: [ _clean_output: 保存先の途中ファイルを、起動時と同じ安全規則で片付けて終わるまで待つ ]
-    #   処理: [ 1: list_file を除外に指定して共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
-    #   引数: [ out: 開始した実行の保存先, list_file: 片付けから外す、選んだ一覧ファイル ]
+    #   処理: [ 1: list_file を除外に、開始前に確かめた目印の有無を指定して共通の start_cleanup_thread を呼ぶ 2: 開始できたら終わるまで待つ 3: 例外はログに1行残して描画を続ける ]
+    #   引数: [ out: 開始した実行の保存先, list_file: 片付けから外す、選んだ一覧ファイル, marked: begin_run の前に確かめた目印の有無（今の state.json は見ない） ]
     #   戻り値: [ なし ]
     #   補足: [ 描画スレッドで描画の前に待つ。片付けが run.lock を読んでいる間に描画の終了がロックを消すと、Windowsでは消せずに残るため ]
     # }
-    def _clean_output(self, out: Path, list_file: Path) -> None:
+    def _clean_output(self, out: Path, list_file: Path, marked: bool) -> None:
         try:
-            cleaner = report.start_cleanup_thread(out, PROJECT_ROOT, exclude=(list_file,))
+            cleaner = report.start_cleanup_thread(
+                out, PROJECT_ROOT, exclude=(list_file,), marked=marked
+            )
             if cleaner is not None:
                 cleaner.join()
         except Exception as error:  # 片付けの失敗で描画を止めない

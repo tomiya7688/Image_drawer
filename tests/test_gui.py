@@ -40,6 +40,10 @@ def test_run_starts_auto_cleanup(monkeypatch, tmp_path, fails):
     monkeypatch.setattr(app.gui_settings, "SETTINGS_PATH", tmp_path / "none.json")
     monkeypatch.setattr(app, "_start_auto_cleanup", lambda out: threads.append(start(out)))
 
+    # 教師描画が作った保存先だと分かる目印を置く（目印が無い保存先は片付けない）
+    (tmp_path / "state.json").write_text(
+        '{"output_kind": "teacher_build", "run_id": "old"}', encoding="utf-8"
+    )
     assert app.run(teacher_out=tmp_path) == 0
     threads[0].join(timeout=5)
     assert calls == [tmp_path]
